@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS `system_settings` (
     `currency_decimals` INT NOT NULL DEFAULT 3,
     `reader_ws_url` VARCHAR(255) NOT NULL DEFAULT 'ws://localhost:5060/SCardRead',
     `reader_rest_url` VARCHAR(255) NOT NULL DEFAULT 'http://localhost:5050/api/operation/ReadCard',
+    `settings_json` LONGTEXT NULL,
     `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
@@ -212,6 +213,81 @@ CREATE TABLE IF NOT EXISTS `sync_logs` (
     `action` ENUM('INSERT', 'UPDATE', 'DELETE') NOT NULL,
     `payload` LONGTEXT NOT NULL,
     `synced_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+-- 11. v1.0.0 Dental & Ortho Clinical Case Files, Treatment Plans, Multi-Sittings, Follow-ups, Collections, Immutable Audit Logs & Version Releases
+CREATE TABLE IF NOT EXISTS `case_files` (
+    `id` VARCHAR(80) PRIMARY KEY,
+    `branch_id` VARCHAR(50) NULL,
+    `patient_id` VARCHAR(50) NULL,
+    `payload_json` LONGTEXT NOT NULL,
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX `idx_cf_branch` (`branch_id`),
+    INDEX `idx_cf_patient` (`patient_id`)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS `treatment_plans` (
+    `id` VARCHAR(80) PRIMARY KEY,
+    `branch_id` VARCHAR(50) NULL,
+    `patient_id` VARCHAR(50) NULL,
+    `payload_json` LONGTEXT NOT NULL,
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX `idx_tp_branch` (`branch_id`),
+    INDEX `idx_tp_patient` (`patient_id`)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS `treatment_sittings` (
+    `id` VARCHAR(80) PRIMARY KEY,
+    `branch_id` VARCHAR(50) NULL,
+    `patient_id` VARCHAR(50) NULL,
+    `payload_json` LONGTEXT NOT NULL,
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX `idx_sit_branch` (`branch_id`),
+    INDEX `idx_sit_patient` (`patient_id`)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS `follow_ups` (
+    `id` VARCHAR(80) PRIMARY KEY,
+    `branch_id` VARCHAR(50) NULL,
+    `patient_id` VARCHAR(50) NULL,
+    `payload_json` LONGTEXT NOT NULL,
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX `idx_fup_branch` (`branch_id`),
+    INDEX `idx_fup_patient` (`patient_id`)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS `collections` (
+    `id` VARCHAR(80) PRIMARY KEY,
+    `branch_id` VARCHAR(50) NULL,
+    `patient_id` VARCHAR(50) NULL,
+    `payload_json` LONGTEXT NOT NULL,
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX `idx_col_branch` (`branch_id`),
+    INDEX `idx_col_patient` (`patient_id`)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS `audit_logs` (
+    `id` VARCHAR(80) PRIMARY KEY,
+    `branch_id` VARCHAR(50) NULL,
+    `patient_id` VARCHAR(50) NULL,
+    `payload_json` LONGTEXT NOT NULL,
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX `idx_aud_branch` (`branch_id`)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS `version_releases` (
+    `id` VARCHAR(80) PRIMARY KEY,
+    `branch_id` VARCHAR(50) NULL,
+    `patient_id` VARCHAR(50) NULL,
+    `payload_json` LONGTEXT NOT NULL,
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
 -- Initial Settings Seed

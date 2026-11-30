@@ -68,8 +68,9 @@ export default function BranchesAndUsersView() {
   const [editingUser, setEditingUser] = useState(null);
   const [userFormFullName, setUserFormFullName] = useState('');
   const [userFormUsername, setUserFormUsername] = useState('');
+  const [userFormPassword, setUserFormPassword] = useState('');
   const [userFormRole, setUserFormRole] = useState('BRANCH_ADMIN');
-  const [userFormBranchId, setUserFormBranchId] = useState('branch-manama');
+  const [userFormBranchId, setUserFormBranchId] = useState('branch-mnm');
   const [userFormActive, setUserFormActive] = useState(true);
 
   // Filters & Tabs
@@ -162,15 +163,17 @@ export default function BranchesAndUsersView() {
       setEditingUser(u);
       setUserFormFullName(u.full_name || '');
       setUserFormUsername(u.username || '');
+      setUserFormPassword(u.password_hash || '');
       setUserFormRole(u.role || 'BRANCH_ADMIN');
-      setUserFormBranchId(u.branch_id || 'branch-manama');
+      setUserFormBranchId(u.branch_id || activeBranchId || 'branch-mnm');
       setUserFormActive(u.is_active !== false);
     } else {
       setEditingUser(null);
       setUserFormFullName('');
       setUserFormUsername('');
+      setUserFormPassword('');
       setUserFormRole('BRANCH_ADMIN');
-      setUserFormBranchId(activeBranchId || 'branch-manama');
+      setUserFormBranchId(activeBranchId || 'branch-mnm');
       setUserFormActive(true);
     }
     setUserModalOpen(true);
@@ -183,9 +186,11 @@ export default function BranchesAndUsersView() {
       return;
     }
 
+    const defaultPass = userFormRole === 'DOCTOR' ? 'doc123' : userFormRole === 'RECEPTIONIST' ? 'rec123' : 'admin123';
     const userData = {
       id: editingUser ? editingUser.id : `usr-${userFormUsername.toLowerCase().replace(/[^a-z0-9]/g, '')}`,
       username: userFormUsername.toLowerCase().trim(),
+      password_hash: userFormPassword.trim() || editingUser?.password_hash || defaultPass,
       full_name: userFormFullName.trim(),
       role: userFormRole,
       branch_id: userFormRole === 'SUPER_ADMIN' ? null : userFormBranchId,
@@ -887,18 +892,32 @@ export default function BranchesAndUsersView() {
                 />
               </div>
 
-              <div>
-                <label className="block font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
-                  Username / Login ID *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={userFormUsername}
-                  onChange={(e) => setUserFormUsername(e.target.value)}
-                  placeholder="e.g. salman.khalifa"
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono font-bold text-slate-900 dark:text-white"
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                    Username / Login ID *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={userFormUsername}
+                    onChange={(e) => setUserFormUsername(e.target.value)}
+                    placeholder="e.g. dr_salman"
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono font-bold text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                    Login Password
+                  </label>
+                  <input
+                    type="text"
+                    value={userFormPassword}
+                    onChange={(e) => setUserFormPassword(e.target.value)}
+                    placeholder="Default by role if empty"
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono font-bold text-slate-900 dark:text-white"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

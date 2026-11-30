@@ -1,4 +1,4 @@
-import { db } from '../db/indexedDB';
+import { db, setAuditHooksSuppressed, setAuditSyncCallback } from '../db/indexedDB';
 
 class SyncEngine {
   constructor() {
@@ -189,8 +189,45 @@ class SyncEngine {
         throw new Error('Invalid pull response structure from server');
       }
 
-      const { branches, users, patients, appointments, doctors, services, vitals, attachments } = resJson.data;
+      const {
+        settings: remoteSettings,
+        branches,
+        users,
+        patients,
+        appointments,
+        doctors,
+        services,
+        vitals,
+        attachments,
+        case_files,
+        treatment_plans,
+        treatment_sittings,
+        follow_ups,
+        collections,
+        audit_logs,
+        version_releases
+      } = resJson.data;
       let pulledCount = 0;
+
+      setAuditHooksSuppressed(true);
+      try {
+      // 0. Ingest Global System & Brand Color Settings (Propagates across all clinic locations)
+      if (Array.isArray(remoteSettings) && remoteSettings.length > 0) {
+        const targetRow = remoteSettings.find(r => r.id === 'clinic_settings') || remoteSettings[0];
+        if (targetRow) {
+          let mergedSettings = { ...targetRow, id: 'clinic_settings' };
+          if (targetRow.settings_json && typeof targetRow.settings_json === 'string') {
+            try {
+              mergedSettings = { ...mergedSettings, ...JSON.parse(targetRow.settings_json), id: 'clinic_settings', updated_at: targetRow.updated_at };
+            } catch (_) {}
+          }
+          const existingSet = await db.settings.get('clinic_settings');
+          if (!existingSet || existingSet.updated_at !== mergedSettings.updated_at) {
+            await db.settings.put(mergedSettings);
+            pulledCount++;
+          }
+        }
+      }
 
       // 1. Ingest Branches
       if (Array.isArray(branches) && branches.length > 0) {
@@ -224,25 +261,29 @@ class SyncEngine {
         }
       }
 
-      // 2. Ingest Users
+      // 2. Ingest Users (Preserve password_hash so Doctor/Staff logins never break after sync)
       if (Array.isArray(users) && users.length > 0) {
         const localUsers = await db.users.toArray();
         const localMap = new Map(localUsers.map(u => [u.id, u]));
         for (const u of users) {
+          const existing = localMap.get(u.id);
+          const roleVal = u.role || existing?.role || 'RECEPTIONIST';
+          const fallbackPass = roleVal === 'DOCTOR' ? 'doc123' : roleVal === 'RECEPTIONIST' ? 'rec123' : 'admin123';
           const item = {
+            ...(existing || {}),
             id: u.id,
             username: u.username,
+            password_hash: (u.password_hash && String(u.password_hash).trim()) || existing?.password_hash || fallbackPass,
             full_name: u.full_name,
             branch_id: u.branch_id || null,
-            role: u.role || 'RECEPTIONIST',
-            phone: u.phone || '',
-            email: u.email || '',
+            role: roleVal,
+            phone: u.phone || existing?.phone || '',
+            email: u.email || existing?.email || '',
             is_active: u.is_active === 1 || u.is_active === true || u.is_active === '1',
-            created_at: u.created_at,
+            created_at: u.created_at || existing?.created_at,
             updated_at: u.updated_at
           };
-          const existing = localMap.get(item.id);
-          const isChanged = !existing || existing.updated_at !== item.updated_at;
+          const isChanged = !existing || existing.updated_at !== item.updated_at || !existing.password_hash;
           if (isChanged) {
             await db.users.put(item);
             pulledCount++;
@@ -250,14 +291,18 @@ class SyncEngine {
         }
       }
 
-      // 3. Ingest Doctors
+      // 3. Ingest Doctors (Preserve shift, gender, and department metadata)
       if (Array.isArray(doctors) && doctors.length > 0) {
         const localDocs = await db.doctors.toArray();
         const localMap = new Map(localDocs.map(d => [d.id, d]));
         for (const d of doctors) {
+          const existing = localMap.get(d.id);
           const item = {
+            ...(existing || {}),
             id: d.id,
             name: d.name,
+            gender: d.gender || existing?.gender,
+            department: d.department || existing?.department,
             specialty: d.specialty || 'General Dental Surgeon',
             qualification: d.qualification || 'BDS Dental Surgeon',
             primary_branch_id: d.primary_branch_id || 'branch-mnm',
@@ -265,16 +310,16 @@ class SyncEngine {
             chair_number: d.chair_number || 'Chair 1',
             phone: d.phone || '',
             email: d.email || '',
-            photo_url: d.photo_url || '',
+            photo_url: d.photo_url || existing?.photo_url || '',
             color_tag: d.color_tag || '#2563EB',
-            start_time: d.start_time || '09:00',
-            end_time: d.end_time || '17:30',
+            shift_id: d.shift_id || existing?.shift_id,
+            start_time: d.start_time || existing?.start_time || '07:00',
+            end_time: d.end_time || existing?.end_time || '14:00',
             slot_duration_mins: Number(d.slot_duration_mins || 30),
             is_active: d.is_active === 1 || d.is_active === true || d.is_active === '1',
-            created_at: d.created_at,
+            created_at: d.created_at || existing?.created_at,
             updated_at: d.updated_at
           };
-          const existing = localMap.get(item.id);
           const isChanged = !existing || existing.updated_at !== item.updated_at;
           if (isChanged) {
             await db.doctors.put(item);
@@ -440,6 +485,39 @@ class SyncEngine {
         }
       }
 
+      // 8b. Ingest Dental & Ortho Case Files, Treatment Plans, Sittings, Follow-ups, Collections, Audit Logs & Versions
+      const jsonEntityStores = [
+        { list: case_files, store: db.case_files },
+        { list: treatment_plans, store: db.treatment_plans },
+        { list: treatment_sittings, store: db.treatment_sittings },
+        { list: follow_ups, store: db.follow_ups },
+        { list: collections, store: db.collections },
+        { list: audit_logs, store: db.audit_logs },
+        { list: version_releases, store: db.version_releases }
+      ];
+
+      for (const { list, store } of jsonEntityStores) {
+        if (Array.isArray(list) && list.length > 0 && store) {
+          const localRows = await store.toArray();
+          const localMap = new Map(localRows.map(r => [r.id, r]));
+          for (const rawRow of list) {
+            let parsedRow = rawRow;
+            if (rawRow.payload_json && typeof rawRow.payload_json === 'string') {
+              try {
+                parsedRow = { ...JSON.parse(rawRow.payload_json), id: rawRow.id, updated_at: rawRow.updated_at || rawRow.created_at };
+              } catch (_) {}
+            }
+            const existing = localMap.get(parsedRow.id);
+            const stampKey = parsedRow.updated_at || parsedRow.timestamp || parsedRow.released_at;
+            const existKey = existing ? (existing.updated_at || existing.timestamp || existing.released_at) : null;
+            if (!existing || existKey !== stampKey) {
+              await store.put(parsedRow);
+              pulledCount++;
+            }
+          }
+        }
+      }
+
       // 9. Reconcile Deletions: Remove local items that were deleted on the server (preserving pending local creations)
       try {
         const pendingItems = await db.outbox_sync.where('status').equals('PENDING').toArray();
@@ -496,6 +574,9 @@ class SyncEngine {
         }
       } catch (delReconcileErr) {
         console.warn('Deletion reconciliation notice:', delReconcileErr);
+      }
+      } finally {
+        setAuditHooksSuppressed(false);
       }
 
       localStorage.setItem('last_server_pull_time', resJson.serverTime || new Date().toISOString());
@@ -720,3 +801,10 @@ class SyncEngine {
 }
 
 export const syncEngine = new SyncEngine();
+
+// Automatically enqueue new audit_logs for cloud MySQL synchronization
+setAuditSyncCallback((auditEntry) => {
+  if (auditEntry && auditEntry.id) {
+    syncEngine.queueChange('audit_logs', auditEntry.id, 'INSERT', auditEntry).catch(() => {});
+  }
+});

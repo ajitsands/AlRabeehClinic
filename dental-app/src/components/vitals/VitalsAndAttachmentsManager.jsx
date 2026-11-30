@@ -49,7 +49,16 @@ import {
   FileCode
 } from 'lucide-react';
 
-export default function VitalsAndAttachmentsManager({ activePatientId, onBackToList }) {
+export default function VitalsAndAttachmentsManager({
+  activePatientId,
+  onBackToList,
+  embeddedMode = false,
+  initialSection = null,
+  externalTrigger = null,
+  caseFileId = null,
+  caseNumber = null,
+  onRecordActivity = null
+}) {
   const { formatDate, showToast } = useApp();
 
   const [patients, setPatients] = useState([]);
@@ -58,7 +67,22 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
   
   const [vitalsList, setVitalsList] = useState([]);
   const [attachmentsList, setAttachmentsList] = useState([]);
-  const [activeTab, setActiveTab] = useState('vitals'); // 'vitals' | 'attachments'
+  const [activeTab, setActiveTab] = useState(initialSection || (embeddedMode ? 'both' : 'vitals')); // 'both' | 'vitals' | 'attachments'
+
+  useEffect(() => {
+    if (initialSection) {
+      setActiveTab(initialSection);
+    }
+  }, [initialSection]);
+
+  useEffect(() => {
+    if (!externalTrigger || !externalTrigger.nonce) return;
+    if (externalTrigger.type === 'UPLOAD') {
+      setIsAttachmentModalOpen(true);
+    } else if (externalTrigger.type === 'VITALS') {
+      setIsVitalsModalOpen(true);
+    }
+  }, [externalTrigger]);
 
   // Vitals Form State
   const [isVitalsModalOpen, setIsVitalsModalOpen] = useState(false);
@@ -485,6 +509,8 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
     const newVital = {
       id: `vit-${Date.now()}`,
       patient_id: selectedPatientId,
+      case_file_id: caseFileId || null,
+      case_number: caseNumber || null,
       recorded_at: new Date().toISOString(),
       bp_systolic: Number(bpSystolic),
       bp_diastolic: Number(bpDiastolic),
@@ -504,7 +530,14 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
     showToast('Patient vitals recorded successfully', 'success');
     setIsVitalsModalOpen(false);
     setClinicalNotes('');
-    loadData();
+    await loadData();
+    if (onRecordActivity) {
+      onRecordActivity({
+        type: 'VITALS_LOGGED',
+        record: newVital,
+        summary: `Recorded clinical vitals (BP ${newVital.bp_systolic}/${newVital.bp_diastolic} mmHg, Pulse ${newVital.pulse_bpm} BPM, SpO2 ${newVital.spo2_percent}%, Pain ${newVital.pain_scale}/10).`
+      });
+    }
   };
 
   // Handle Attachment File Selection (Supports up to 100MB)
@@ -540,6 +573,8 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
     const newAttach = {
       id: `att-${Date.now()}`,
       patient_id: selectedPatientId,
+      case_file_id: caseFileId || null,
+      case_number: caseNumber || null,
       file_name: attachName || selectedFile.name,
       original_name: selectedFile.name,
       category: attachCategory,
@@ -561,7 +596,14 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
     setFileBase64('');
     setAttachName('');
     setAttachNotes('');
-    loadData();
+    await loadData();
+    if (onRecordActivity) {
+      onRecordActivity({
+        type: 'FILE_UPLOADED',
+        record: newAttach,
+        summary: `Uploaded clinical file "${newAttach.file_name}" [${newAttach.category}] (${(newAttach.file_size_bytes / (1024 * 1024)).toFixed(2)} MB).`
+      });
+    }
   };
 
   // Delete Attachment Handler & Custom Confirmation
@@ -572,7 +614,7 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
 
   const handleConfirmDelete = async () => {
     if (!attachmentToDelete) return;
-    const { id, file_name } = attachmentToDelete;
+    const { id, file_name, category } = attachmentToDelete;
     setAttachmentToDelete(null);
     if (previewAttachment && previewAttachment.id === id) {
       setPreviewAttachment(null);
@@ -580,7 +622,13 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
     await db.attachments.delete(id);
     await syncEngine.queueChange('attachments', id, 'DELETE', { id });
     showToast(`Attachment "${file_name}" deleted`, 'info');
-    loadData();
+    await loadData();
+    if (onRecordActivity) {
+      onRecordActivity({
+        type: 'FILE_DELETED',
+        summary: `Deleted clinical file "${file_name}" [${category || 'ATTACHMENT'}].`
+      });
+    }
   };
 
   // Delete Vital Handler & Custom Confirmation
@@ -596,7 +644,13 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
     await db.vitals.delete(id);
     await syncEngine.queueChange('vitals', id, 'DELETE', { id });
     showToast('Patient vital record deleted', 'info');
-    loadData();
+    await loadData();
+    if (onRecordActivity) {
+      onRecordActivity({
+        type: 'VITALS_DELETED',
+        summary: 'Deleted patient clinical vital record.'
+      });
+    }
   };
 
   const getPainFace = (score) => {
@@ -608,83 +662,118 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
   return (
     <div className="space-y-4">
       
-      {/* Patient Header & Selector */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
+      {/* Patient Clinical Vitals & X-Rays / Attachments Control Bar */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
         
-        {/* Patient Switcher */}
-        <div className="flex items-center gap-3 w-full md:w-auto">
-          <div className="w-12 h-12 rounded-2xl overflow-hidden bg-blue-100 dark:bg-blue-900/40 border border-slate-200 dark:border-slate-700 shrink-0">
-            {patient?.photo_base64 ? (
-              <img src={patient.photo_base64} alt="Patient" className="w-full h-full object-cover" />
-            ) : (
-              <User className="w-6 h-6 m-3 text-blue-600 dark:text-blue-400" />
-            )}
-          </div>
-
-          <div className="min-w-0 flex-1">
-            <SearchablePatientSelect
-              patients={patients}
-              selectedPatientId={selectedPatientId}
-              onSelectPatient={setSelectedPatientId}
-            />
-            {patient && (
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                {patient.full_name_ar ? `${patient.full_name_ar} • ` : ''}Phone: {patient.phone} • Blood: {patient.blood_group || 'O+'}
+        {embeddedMode ? (
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#1C8DCD]/10 dark:bg-[#1C8DCD]/20 text-[#1C8DCD] dark:text-sky-300 flex items-center justify-center shrink-0">
+              <Activity className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                <span>Patient Vitals, X-Rays & Clinical Files</span>
+                {caseNumber && (
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-orange-100 text-orange-700 dark:bg-orange-950/60 dark:text-orange-300">
+                    Linked to {caseNumber}
+                  </span>
+                )}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Record BP, SpO2, Pulse & Pain Scale, or upload OPG / IOPA / CBCT X-Rays, Photos, PDFs & Reports (up to 100 MB)
               </p>
-            )}
+            </div>
           </div>
-        </div>
+        ) : (
+          /* Patient Switcher */
+          <div className="flex items-center gap-3 w-full md:w-auto">
+            <div className="w-12 h-12 rounded-2xl overflow-hidden bg-blue-100 dark:bg-blue-900/40 border border-slate-200 dark:border-slate-700 shrink-0">
+              {patient?.photo_base64 ? (
+                <img src={patient.photo_base64} alt="Patient" className="w-full h-full object-cover" />
+              ) : (
+                <User className="w-6 h-6 m-3 text-blue-600 dark:text-blue-400" />
+              )}
+            </div>
 
-        {/* Tab Toggle: Vitals vs Attachments */}
-        <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <SearchablePatientSelect
+                patients={patients}
+                selectedPatientId={selectedPatientId}
+                onSelectPatient={setSelectedPatientId}
+              />
+              {patient && (
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {patient.full_name_ar ? `${patient.full_name_ar} • ` : ''}Phone: {patient.phone} • Blood: {patient.blood_group || 'O+'}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Tab Toggle & Direct Action Buttons (Log Vitals + Upload X-Ray / File Always Accessible) */}
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-between lg:justify-end">
           <div className="p-1 bg-slate-100 dark:bg-slate-800 rounded-xl flex items-center border border-slate-200 dark:border-slate-700">
             <button
-              onClick={() => setActiveTab('vitals')}
-              className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-bold rounded-lg transition ${
-                activeTab === 'vitals'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+              type="button"
+              onClick={() => setActiveTab('both')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition cursor-pointer ${
+                activeTab === 'both'
+                  ? 'bg-[#1C8DCD] text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Activity className="w-4 h-4" />
+              <span>All ({vitalsList.length + attachmentsList.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('vitals')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition cursor-pointer ${
+                activeTab === 'vitals'
+                  ? 'bg-[#1C8DCD] text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" />
               <span>Vitals ({vitalsList.length})</span>
             </button>
             <button
+              type="button"
               onClick={() => setActiveTab('attachments')}
-              className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-bold rounded-lg transition ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition cursor-pointer ${
                 activeTab === 'attachments'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                  ? 'bg-[#1C8DCD] text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <FileText className="w-4 h-4" />
+              <FileText className="w-3.5 h-3.5" />
               <span>X-Rays & Files ({attachmentsList.length})</span>
             </button>
           </div>
 
-          {activeTab === 'vitals' ? (
+          <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={() => setIsVitalsModalOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Log Vitals</span>
             </button>
-          ) : (
             <button
+              type="button"
               onClick={() => setIsAttachmentModalOpen(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition cursor-pointer"
             >
               <Upload className="w-4 h-4" />
-              <span>Upload Attachment</span>
+              <span>Upload X-Ray / File</span>
             </button>
-          )}
+          </div>
         </div>
 
       </div>
 
       {/* TAB CONTENT: VITALS */}
-      {activeTab === 'vitals' && (
+      {(activeTab === 'vitals' || activeTab === 'both') && (
         <div className="space-y-4">
           
           {/* Latest Vitals Summary Cards */}
@@ -857,8 +946,22 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
       )}
 
       {/* TAB CONTENT: ATTACHMENTS (UP TO 100MB) */}
-      {activeTab === 'attachments' && (
+      {(activeTab === 'attachments' || activeTab === 'both') && (
         <div className="space-y-4">
+          <div className="flex items-center justify-between px-1">
+            <h3 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+              <ImageIcon className="w-4 h-4 text-indigo-500" />
+              <span>X-Rays, Intraoral Photos & Uploaded Documents ({attachmentsList.length})</span>
+            </h3>
+            <button
+              type="button"
+              onClick={() => setIsAttachmentModalOpen(true)}
+              className="text-xs font-extrabold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>+ Upload New File</span>
+            </button>
+          </div>
           
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {attachmentsList.map((att) => (
@@ -890,6 +993,12 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
                     <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md text-[9px] font-bold bg-white/90 dark:bg-slate-800/90 text-slate-800 dark:text-slate-200">
                       {(att.file_size_bytes / (1024 * 1024)).toFixed(2)} MB
                     </span>
+
+                    {att.case_number && (
+                      <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md text-[9px] font-mono font-bold bg-orange-600/90 text-white">
+                        Case: {att.case_number}
+                      </span>
+                    )}
                   </div>
 
                   <h4 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
@@ -964,7 +1073,7 @@ export default function VitalsAndAttachmentsManager({ activePatientId, onBackToL
                     Record Patient Vitals & Clinical Examination
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Patient: <span className="font-semibold text-slate-700 dark:text-slate-300">{patient ? `${patient.first_name} ${patient.last_name}` : 'Selected Patient'}</span>
+                    Patient: <span className="font-semibold text-slate-700 dark:text-slate-300">{patient?.full_name_en || 'Selected Patient'}</span>
                   </p>
                 </div>
               </div>

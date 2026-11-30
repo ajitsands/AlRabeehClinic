@@ -3,6 +3,13 @@ import { db } from '../../db/indexedDB';
 import { useApp } from '../../context/AppContext';
 import { syncEngine } from '../../services/syncEngine';
 import confetti from 'canvas-confetti';
+import {
+  DepartmentBadge,
+  GenderBadge,
+  buildPatientDepartmentMap,
+  resolvePersonGender
+} from '../common/ClinicalIdentityBadges';
+import VitalsAndAttachmentsManager from '../vitals/VitalsAndAttachmentsManager';
 import { 
   Users, 
   Search, 
@@ -24,10 +31,21 @@ import {
   Trash2,
   Lock,
   ShieldCheck,
-  Edit3
+  Edit3,
+  ArrowLeft,
+  Layers,
+  Image as ImageIcon,
+  Mail,
+  MapPin
 } from 'lucide-react';
 
-export default function PatientListAndRegistration({ isRegisterModalOpen, setIsRegisterModalOpen, onSelectPatient }) {
+export default function PatientListAndRegistration({
+  isRegisterModalOpen,
+  setIsRegisterModalOpen,
+  selectedPatientFileId = null,
+  onSelectPatientFile = null,
+  onSelectPatient
+}) {
   const { 
     formatDate, 
     showToast, 
@@ -42,10 +60,39 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
   } = useApp();
 
   const [patients, setPatients] = useState([]);
+  const [appointments, setAppointments] = useState([]);
+  const [services, setServices] = useState([]);
+  const [doctors, setDoctors] = useState([]);
+  const [caseFiles, setCaseFiles] = useState([]);
+  const [treatmentPlans, setTreatmentPlans] = useState([]);
+  const [vitalsAll, setVitalsAll] = useState([]);
+  const [attachmentsAll, setAttachmentsAll] = useState([]);
+  const [internalOpenPatientId, setInternalOpenPatientId] = useState(selectedPatientFileId || null);
+  const [patientFileTrigger, setPatientFileTrigger] = useState(null); // { type: 'UPLOAD' | 'VITALS', nonce }
+  const [patientFileInitialSection, setPatientFileInitialSection] = useState('both');
   const [searchQuery, setSearchQuery] = useState('');
   const [filterGender, setFilterGender] = useState('ALL');
+  const [filterDepartment, setFilterDepartment] = useState('ALL'); // 'ALL' | 'DENTAL' | 'ORTHO' | 'BOTH'
   const [filterBranch, setFilterBranch] = useState('ALL');
   const [isReadingCard, setIsReadingCard] = useState(false);
+
+  useEffect(() => {
+    setInternalOpenPatientId(selectedPatientFileId || null);
+  }, [selectedPatientFileId]);
+
+  const handleOpenPatientFileView = (patientId, initialSec = 'both', triggerType = null) => {
+    setPatientFileInitialSection(initialSec);
+    setInternalOpenPatientId(patientId);
+    if (onSelectPatientFile) onSelectPatientFile(patientId);
+    if (triggerType) {
+      setPatientFileTrigger({ type: triggerType, nonce: Date.now() });
+    }
+  };
+
+  const handleClosePatientFileView = () => {
+    setInternalOpenPatientId(null);
+    if (onSelectPatientFile) onSelectPatientFile(null);
+  };
 
   // Super Admin Delete Patient State
   const [patientToDelete, setPatientToDelete] = useState(null);
@@ -73,11 +120,61 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
   const [formPhoto, setFormPhoto] = useState('');
   const [formSource, setFormSource] = useState('MANUAL');
 
-  // Load Patients
+  // Load Patients + Bookings/Cases + Vitals/X-Rays to determine Specialty & File counts per Patient Card
   const loadPatients = async () => {
-    const list = await db.patients.reverse().toArray();
+    const [list, apps, srvs, docs, cfs, tps, vits, atts] = await Promise.all([
+      db.patients.reverse().toArray(),
+      db.appointments.toArray(),
+      db.services.toArray(),
+      db.doctors.toArray(),
+      db.case_files ? db.case_files.toArray() : Promise.resolve([]),
+      db.treatment_plans ? db.treatment_plans.toArray() : Promise.resolve([]),
+      db.vitals ? db.vitals.toArray() : Promise.resolve([]),
+      db.attachments ? db.attachments.toArray() : Promise.resolve([])
+    ]);
     setPatients(list);
+    setAppointments(apps);
+    setServices(srvs);
+    setDoctors(docs);
+    setCaseFiles(cfs);
+    setTreatmentPlans(tps);
+    setVitalsAll(vits);
+    setAttachmentsAll(atts);
   };
+
+  const vitalsCountMap = useMemo(() => {
+    const map = {};
+    vitalsAll.forEach((v) => {
+      if (v.patient_id) map[v.patient_id] = (map[v.patient_id] || 0) + 1;
+    });
+    return map;
+  }, [vitalsAll]);
+
+  const attachmentsCountMap = useMemo(() => {
+    const map = {};
+    attachmentsAll.forEach((a) => {
+      if (a.patient_id) map[a.patient_id] = (map[a.patient_id] || 0) + 1;
+    });
+    return map;
+  }, [attachmentsAll]);
+
+  const openPatientFile = useMemo(
+    () => (internalOpenPatientId ? patients.find((p) => p.id === internalOpenPatientId) || null : null),
+    [internalOpenPatientId, patients]
+  );
+
+  const patientDepartmentMap = useMemo(
+    () =>
+      buildPatientDepartmentMap({
+        patients,
+        appointments,
+        services,
+        doctors,
+        caseFiles,
+        treatmentPlans
+      }),
+    [patients, appointments, services, doctors, caseFiles, treatmentPlans]
+  );
 
   useEffect(() => {
     loadPatients();
@@ -433,10 +530,17 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
     }
   };
 
-  // Filter Patients Globally or by Branch
+  // Filter Patients Globally or by Branch / Gender / Department
   const filteredPatients = patients.filter(p => {
-    const matchGender = filterGender === 'ALL' || p.gender === filterGender;
+    const matchGender = filterGender === 'ALL' || resolvePersonGender(p) === filterGender;
     if (!matchGender) return false;
+
+    if (filterDepartment !== 'ALL') {
+      const pDept = patientDepartmentMap[p.id] || 'NONE';
+      if (filterDepartment === 'DENTAL' && pDept !== 'DENTAL' && pDept !== 'BOTH') return false;
+      if (filterDepartment === 'ORTHO' && pDept !== 'ORTHO' && pDept !== 'BOTH') return false;
+      if (filterDepartment === 'BOTH' && pDept !== 'BOTH') return false;
+    }
 
     const matchBranch = filterBranch === 'ALL' || p.home_branch_id === filterBranch;
     if (!matchBranch) return false;
@@ -455,7 +559,166 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
 
   return (
     <div className="space-y-4">
-      
+      {openPatientFile ? (
+        /* =====================================================================
+           DEDICATED PATIENT FILE VIEW (VITALS, X-RAYS, UPLOADS & DEMOGRAPHICS)
+           ===================================================================== */
+        <div className="space-y-4">
+          {/* Top Patient File Navigation & Quick Action Bar */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleClosePatientFileView}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-extrabold transition cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back to All Patients</span>
+              </button>
+              <span className="px-2.5 py-1 rounded-lg text-xs font-black uppercase bg-[#1C8DCD]/10 text-[#1C8DCD] dark:bg-[#1C8DCD]/20 dark:text-sky-300 border border-[#1C8DCD]/25">
+                Patient File • {openPatientFile.file_number}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPatientFileInitialSection('vitals');
+                  setPatientFileTrigger({ type: 'VITALS', nonce: Date.now() });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-xs transition cursor-pointer"
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span>+ Log Vitals</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPatientFileInitialSection('attachments');
+                  setPatientFileTrigger({ type: 'UPLOAD', nonce: Date.now() });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-xs transition cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>+ Upload X-Ray / File</span>
+              </button>
+              {onSelectPatient && (
+                <button
+                  type="button"
+                  onClick={() => onSelectPatient(openPatientFile.id)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-extrabold shadow-xs transition cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Open Dental / Ortho Case File</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleOpenEditModal(openPatientFile)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-extrabold border border-slate-200 dark:border-slate-700 transition cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Edit Demographics</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Patient Clinical Profile & Medical Alerts Banner */}
+          {(() => {
+            const pBranch = branches.find((b) => b.id === openPatientFile.home_branch_id);
+            const pDept = patientDepartmentMap[openPatientFile.id] || 'NONE';
+            const pGender = resolvePersonGender(openPatientFile);
+            const pCases = caseFiles.filter((c) => c.patient_id === openPatientFile.id);
+            const pApps = appointments.filter((a) => a.patient_id === openPatientFile.id && a.status !== 'CANCELLED');
+
+            return (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="flex items-start gap-4">
+                    <img
+                      src={openPatientFile.photo_base64 || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&auto=format&fit=crop&q=80'}
+                      alt={openPatientFile.full_name_en}
+                      className="w-20 h-20 rounded-2xl object-cover border-2 border-slate-200 dark:border-slate-700 shadow-xs shrink-0"
+                    />
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white">
+                          {openPatientFile.full_name_en}
+                        </h2>
+                        {openPatientFile.full_name_ar && (
+                          <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">
+                            ({openPatientFile.full_name_ar})
+                          </span>
+                        )}
+                        <DepartmentBadge department={pDept} size="sm" showNone={true} />
+                        <GenderBadge gender={pGender} size="sm" />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
+                        <span className="inline-flex items-center gap-1 font-bold">
+                          <CreditCard className="w-3.5 h-3.5 text-[#1C8DCD]" />
+                          CPR: {openPatientFile.cpr_number || 'N/A'}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-bold">
+                          <Phone className="w-3.5 h-3.5 text-emerald-500" />
+                          {openPatientFile.phone || 'N/A'}
+                        </span>
+                        {openPatientFile.email && (
+                          <span className="inline-flex items-center gap-1">
+                            <Mail className="w-3.5 h-3.5 text-slate-400" />
+                            {openPatientFile.email}
+                          </span>
+                        )}
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin className="w-3.5 h-3.5 text-orange-500" />
+                          {pBranch?.name?.replace('Al Rabeesh ', '').replace('Al Rabeeh ', '') || 'Manama'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] pt-0.5">
+                        <span className="px-2.5 py-0.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 font-extrabold border border-rose-200 dark:border-rose-800">
+                          Blood Group: {openPatientFile.blood_group || 'O+'}
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold">
+                          DOB: {openPatientFile.dob ? formatDate(openPatientFile.dob) : 'N/A'} • {openPatientFile.nationality || 'Bahraini'}
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-bold border border-sky-200 dark:border-sky-800">
+                          {pCases.length} Case File(s) • {pApps.length} Booking(s)
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {(openPatientFile.allergies || openPatientFile.medical_alerts) && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      {openPatientFile.allergies && (
+                        <p><strong>Allergies:</strong> {openPatientFile.allergies}</p>
+                      )}
+                      {openPatientFile.medical_alerts && (
+                        <p><strong>Medical Alerts:</strong> {openPatientFile.medical_alerts}</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Embedded Vitals, X-Rays & Document Uploads Manager */}
+          <VitalsAndAttachmentsManager
+            activePatientId={openPatientFile.id}
+            embeddedMode={true}
+            initialSection={patientFileInitialSection}
+            externalTrigger={patientFileTrigger}
+            onRecordActivity={() => loadPatients()}
+          />
+        </div>
+      ) : (
+        <>
       {/* Search Bar & Action Header */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col lg:flex-row items-center justify-between gap-4">
         
@@ -496,6 +759,18 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
             ))}
           </select>
 
+          {/* Department Filter (Dental / Ortho / Both) */}
+          <select
+            value={filterDepartment}
+            onChange={(e) => setFilterDepartment(e.target.value)}
+            className="bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-bold py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 focus:outline-none cursor-pointer"
+          >
+            <option value="ALL">🦷 All Specialties</option>
+            <option value="DENTAL">🦷 Dental Patients</option>
+            <option value="ORTHO">😁 Ortho Patients</option>
+            <option value="BOTH">🦷+😁 Both (Dental & Ortho)</option>
+          </select>
+
           {/* Gender Filter */}
           <select
             value={filterGender}
@@ -503,8 +778,8 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
             className="bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 focus:outline-none cursor-pointer"
           >
             <option value="ALL">All Genders</option>
-            <option value="MALE">Male</option>
-            <option value="FEMALE">Female</option>
+            <option value="MALE">♂ Male</option>
+            <option value="FEMALE">♀ Female</option>
           </select>
 
           <button
@@ -522,15 +797,20 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-4 2xl:grid-cols-4 gap-3.5">
         {filteredPatients.map((patient) => {
           const patientBranch = branches.find(b => b.id === patient.home_branch_id);
+          const patientDept = patientDepartmentMap[patient.id] || 'NONE';
+          const patientGender = resolvePersonGender(patient);
+          const pVitalsCount = vitalsCountMap[patient.id] || 0;
+          const pAttachCount = attachmentsCountMap[patient.id] || 0;
+
           return (
             <div
               key={patient.id}
-              onClick={() => onSelectPatient(patient.id)}
+              onClick={() => handleOpenPatientFileView(patient.id, 'both')}
               className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm hover:shadow-md hover:border-blue-400 dark:hover:border-blue-600 cursor-pointer transition-all flex flex-col justify-between group"
             >
               <div>
-                {/* Header: Photo, Name, CPR, File Number & Branch Badge */}
-                <div className="flex items-start gap-3.5 mb-3">
+                {/* Header: Photo, Name, CPR, File Number, Specialty (Dental/Ortho/Both) & Gender (Male/Female) */}
+                <div className="flex items-start gap-3.5 mb-2.5">
                   <img
                     src={patient.photo_base64 || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&auto=format&fit=crop&q=80'}
                     alt={patient.full_name_en}
@@ -538,7 +818,7 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-1">
-                      <span className="px-2.5 py-1 text-xs font-black tracking-wider uppercase bg-blue-100 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 rounded-lg border border-blue-300 dark:border-blue-700 shadow-xs">
+                      <span className="px-2 py-0.5 text-[11px] font-black tracking-wider uppercase bg-blue-100 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 rounded-lg border border-blue-300 dark:border-blue-700 shadow-xs">
                         {patient.file_number}
                       </span>
                       {patient.source === 'CARD_READER' && (
@@ -563,9 +843,23 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
                         className="w-2 h-2 rounded-full"
                         style={{ backgroundColor: patientBranch?.color || '#3B82F6' }}
                       />
-                      <span className="truncate">{patientBranch?.name?.replace('Al Rabeesh ', '') || 'Manama'}</span>
+                      <span className="truncate">{patientBranch?.name?.replace('Al Rabeesh ', '').replace('Al Rabeeh ', '') || 'Manama'}</span>
                     </div>
                   </div>
+                </div>
+
+                {/* Patient Specialty, Gender & Vitals/X-Rays Summary Strip */}
+                <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                  <DepartmentBadge department={patientDept} size="sm" showNone={true} />
+                  <GenderBadge gender={patientGender} size="sm" />
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800">
+                    <ImageIcon className="w-2.5 h-2.5" />
+                    <span>{pAttachCount} X-Rays</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800">
+                    <Activity className="w-2.5 h-2.5" />
+                    <span>{pVitalsCount} Vitals</span>
+                  </span>
                 </div>
 
                 {/* Details Badges */}
@@ -625,13 +919,29 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
               </div>
 
               {/* Bottom Actions */}
-              <div className="pt-3 flex items-center justify-between text-xs font-semibold text-blue-600 dark:text-blue-400 border-t border-slate-100 dark:border-slate-800">
-                <span className="flex items-center gap-1">
-                  <span>View Full File & Clinical Vitals</span>
-                  <ChevronRight className="w-4 h-4" />
+              <div className="pt-3 flex items-center justify-between gap-1 text-xs font-semibold text-blue-600 dark:text-blue-400 border-t border-slate-100 dark:border-slate-800">
+                <span className="flex items-center gap-1 truncate font-bold">
+                  <Activity className="w-3.5 h-3.5 shrink-0 text-[#1C8DCD]" />
+                  <span className="truncate">Vitals & X-Rays</span>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
                 </span>
 
-                <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                  {onSelectPatient && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectPatient(patient.id);
+                      }}
+                      className="px-2 py-1 rounded-xl bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/60 dark:hover:bg-orange-900/60 text-orange-700 dark:text-orange-300 font-bold flex items-center gap-1 text-[10px] transition cursor-pointer border border-orange-200 dark:border-orange-800"
+                      title="Open Dental / Ortho Case File & Sittings"
+                    >
+                      <Layers className="w-3 h-3" />
+                      <span>Cases</span>
+                    </button>
+                  )}
+
                   {/* Edit Patient Details Button */}
                   <button
                     type="button"
@@ -639,10 +949,10 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
                       e.stopPropagation();
                       handleOpenEditModal(patient);
                     }}
-                    className="px-2.5 py-1 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 font-bold flex items-center gap-1 text-[11px] transition cursor-pointer shadow-2xs border border-blue-200 dark:border-blue-800"
+                    className="px-2 py-1 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 font-bold flex items-center gap-1 text-[10px] transition cursor-pointer shadow-2xs border border-blue-200 dark:border-blue-800"
                     title="Edit Patient Information (Card Expiry, Mobile, Address, Medical Alerts, etc.)"
                   >
-                    <Edit3 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <Edit3 className="w-3 h-3 text-blue-600 dark:text-blue-400" />
                     <span>Edit</span>
                   </button>
 
@@ -675,6 +985,8 @@ export default function PatientListAndRegistration({ isRegisterModalOpen, setIsR
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* PATIENT REGISTRATION MODAL */}
       {isRegisterModalOpen && (

@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { db } from '../../db/indexedDB';
-import { useApp } from '../../context/AppContext';
+import { db, deriveDoctorUsername } from '../../db/indexedDB';
+import { useApp, DEFAULT_SHIFT_TEMPLATES, resolveDoctorSchedule, formatTime12h, ALL_WEEK_DAYS } from '../../context/AppContext';
 import { syncEngine } from '../../services/syncEngine';
+import {
+  DepartmentBadge,
+  GenderBadge,
+  resolveDoctorDepartment,
+  resolvePersonGender
+} from '../common/ClinicalIdentityBadges';
 import { 
   Stethoscope, 
   Plus, 
@@ -21,21 +27,28 @@ import {
   Trash2,
   RefreshCw,
   Check,
-  MapPin
+  MapPin,
+  KeyRound
 } from 'lucide-react';
 
 export default function DoctorManagement() {
-  const { showToast, branches, activeBranchId, reconcileDoctorAccounts, refreshUsers } = useApp();
+  const { showToast, branches, users = [], activeBranchId, reconcileDoctorAccounts, refreshUsers, settings, updateSettings } = useApp();
   const [doctors, setDoctors] = useState([]);
   const [filterBranch, setFilterBranch] = useState('ALL');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingDoctor, setEditingDoctor] = useState(null);
+
+  const shiftTemplates = Array.isArray(settings?.shift_templates) && settings.shift_templates.length > 0
+    ? settings.shift_templates
+    : DEFAULT_SHIFT_TEMPLATES;
 
   // Photo Input Mode: 'UPLOAD' | 'URL'
   const [photoInputMode, setPhotoInputMode] = useState('UPLOAD');
 
   // Form State
   const [formName, setFormName] = useState('');
+  const [formGender, setFormGender] = useState('MALE');
+  const [formDepartment, setFormDepartment] = useState('DENTAL');
   const [formSpecialty, setFormSpecialty] = useState('');
   const [formQualification, setFormQualification] = useState('');
   const [formPrimaryBranchId, setFormPrimaryBranchId] = useState(activeBranchId || 'branch-mnm');
@@ -44,9 +57,24 @@ export default function DoctorManagement() {
   const [formPhone, setFormPhone] = useState('');
   const [formEmail, setFormEmail] = useState('');
   const [formColor, setFormColor] = useState('#2563EB');
-  const [formStartTime, setFormStartTime] = useState('09:00');
-  const [formEndTime, setFormEndTime] = useState('17:00');
+  const [formShiftId, setFormShiftId] = useState('shift-morning');
+  const [formStartTime, setFormStartTime] = useState('07:00');
+  const [formEndTime, setFormEndTime] = useState('14:00');
   const [formPhoto, setFormPhoto] = useState('');
+  const [formLoginUsername, setFormLoginUsername] = useState('');
+  const [formLoginPassword, setFormLoginPassword] = useState('doc123');
+
+  const findDoctorUser = (doc, userList = users) => {
+    if (!doc) return null;
+    const expectedUsername = deriveDoctorUsername(doc.name);
+    return (userList || []).find(
+      (u) =>
+        u.id === doc.id ||
+        u.id === doc.id.replace('doc-', 'usr-') ||
+        u.username === expectedUsername ||
+        u.full_name?.toLowerCase().trim() === doc.name?.toLowerCase().trim()
+    );
+  };
 
   const loadDoctors = async () => {
     if (reconcileDoctorAccounts) {
@@ -62,8 +90,12 @@ export default function DoctorManagement() {
 
   const handleOpenModal = (doc = null) => {
     if (doc) {
+      const resolved = resolveDoctorSchedule(doc, settings);
+      const matchedUser = findDoctorUser(doc, users);
       setEditingDoctor(doc);
       setFormName(doc.name);
+      setFormGender(resolvePersonGender(doc));
+      setFormDepartment(resolveDoctorDepartment(doc));
       setFormSpecialty(doc.specialty);
       setFormQualification(doc.qualification);
       setFormPrimaryBranchId(doc.primary_branch_id || activeBranchId || 'branch-mnm');
@@ -72,13 +104,19 @@ export default function DoctorManagement() {
       setFormPhone(doc.phone || '');
       setFormEmail(doc.email || '');
       setFormColor(doc.color_tag || '#2563EB');
-      setFormStartTime(doc.start_time || '09:00');
-      setFormEndTime(doc.end_time || '17:00');
+      setFormShiftId(resolved.shift_id || 'CUSTOM');
+      setFormStartTime(resolved.start_time || doc.start_time || '07:00');
+      setFormEndTime(resolved.end_time || doc.end_time || '14:00');
       setFormPhoto(doc.photo_url || '');
+      setFormLoginUsername(matchedUser?.username || deriveDoctorUsername(doc.name));
+      setFormLoginPassword(matchedUser?.password_hash || 'doc123');
       setPhotoInputMode(doc.photo_url && doc.photo_url.startsWith('data:image/') ? 'UPLOAD' : 'URL');
     } else {
+      const defTpl = shiftTemplates[0] || DEFAULT_SHIFT_TEMPLATES[0];
       setEditingDoctor(null);
       setFormName('');
+      setFormGender('MALE');
+      setFormDepartment('DENTAL');
       setFormSpecialty('General Dental Surgeon');
       setFormQualification('BDS');
       setFormPrimaryBranchId(activeBranchId || 'branch-mnm');
@@ -87,9 +125,12 @@ export default function DoctorManagement() {
       setFormPhone('');
       setFormEmail('');
       setFormColor('#3B82F6');
-      setFormStartTime('09:00');
-      setFormEndTime('17:00');
+      setFormShiftId(defTpl.id);
+      setFormStartTime(defTpl.start_time || '07:00');
+      setFormEndTime(defTpl.end_time || '14:00');
       setFormPhoto('https://images.unsplash.com/photo-1622253692010-333f2da6031d?w=200&auto=format&fit=crop&q=80');
+      setFormLoginUsername('');
+      setFormLoginPassword('doc123');
       setPhotoInputMode('UPLOAD');
     }
     setIsModalOpen(true);
@@ -128,9 +169,13 @@ export default function DoctorManagement() {
     }
 
     const docId = editingDoctor ? editingDoctor.id : `doc-${Date.now()}`;
+    const matchedTpl = shiftTemplates.find((t) => t.id === formShiftId);
     const docData = {
+      ...(editingDoctor || {}),
       id: docId,
       name: formName.trim(),
+      gender: formGender,
+      department: formDepartment,
       specialty: formSpecialty,
       qualification: formQualification,
       primary_branch_id: formPrimaryBranchId || activeBranchId,
@@ -140,6 +185,7 @@ export default function DoctorManagement() {
       phone: formPhone.trim(),
       email: formEmail.trim(),
       color_tag: formColor,
+      shift_id: formShiftId,
       start_time: formStartTime,
       end_time: formEndTime,
       slot_duration_mins: 30,
@@ -151,32 +197,64 @@ export default function DoctorManagement() {
     if (editingDoctor) {
       await db.doctors.put(docData);
       await syncEngine.queueChange('doctors', docData.id, 'UPDATE', docData);
-      showToast('Doctor details updated successfully', 'success');
+      showToast('Doctor details & shift updated successfully', 'success');
     } else {
       await db.doctors.add(docData);
       await syncEngine.queueChange('doctors', docData.id, 'INSERT', docData);
-      showToast('New Doctor added to clinic schedule', 'success');
+      showToast('New Doctor & shift schedule added', 'success');
     }
 
-    // Also sync matching user in db.users
+    // Persist shift assignment in global settings.doctor_schedules as well
+    if (updateSettings) {
+      const existingMap = settings?.doctor_schedules || {};
+      const prevEntry = existingMap[docId] || {};
+      await updateSettings({
+        doctor_schedules: {
+          ...existingMap,
+          [docId]: {
+            doctor_id: docId,
+            shift_id: formShiftId,
+            shift_label: matchedTpl?.short_label || 'Custom Timing',
+            start_time: formStartTime,
+            end_time: formEndTime,
+            working_days: prevEntry.working_days || [...ALL_WEEK_DAYS],
+            custom_break_enabled: Boolean(prevEntry.custom_break_enabled),
+            custom_break_start: prevEntry.custom_break_start || '13:00',
+            custom_break_end: prevEntry.custom_break_end || '14:00',
+            blocked_dates: prevEntry.blocked_dates || [],
+            is_schedule_active: true
+          }
+        }
+      });
+    }
+
+    // Also sync matching user in db.users with valid username & password_hash
     const allUsers = await db.users.toArray();
+    const expectedUsername = deriveDoctorUsername(formName);
     const matchingUser = allUsers.find(u => 
       u.id === docId || 
       u.id === docId.replace('doc-', 'usr-') || 
+      u.username === expectedUsername ||
       u.full_name?.toLowerCase().trim() === formName.toLowerCase().trim()
     );
 
-    const generatedUsername = (formName.replace(/^Dr\.?\s*/i, '').toLowerCase().replace(/[^a-z0-9]/g, '') || `doc_${Date.now()}`).slice(0, 20);
+    const sanitizedUsername = (formLoginUsername.trim().toLowerCase() || matchingUser?.username || expectedUsername)
+      .replace(/^@/, '')
+      .replace(/[^a-z0-9_.-]/g, '') || expectedUsername;
+    const resolvedPassword = formLoginPassword.trim() || matchingUser?.password_hash || 'doc123';
 
     const userData = {
+      ...(matchingUser || {}),
       id: matchingUser ? matchingUser.id : `usr-${docId.replace('doc-', '')}`,
-      username: matchingUser?.username || generatedUsername,
+      username: sanitizedUsername,
+      password_hash: resolvedPassword,
       full_name: formName.trim(),
       role: 'DOCTOR',
       branch_id: formPrimaryBranchId || activeBranchId,
       phone: formPhone.trim() || matchingUser?.phone || '',
       email: formEmail.trim() || matchingUser?.email || '',
       is_active: docData.is_active,
+      created_at: matchingUser?.created_at || new Date().toISOString(),
       updated_at: new Date().toISOString()
     };
 
@@ -307,9 +385,28 @@ export default function DoctorManagement() {
                         className="w-2 h-2 rounded-full shrink-0"
                         style={{ backgroundColor: docBranch?.color || '#3B82F6' }}
                       />
-                      <span className="truncate">{docBranch?.name?.replace('Al Rabeesh ', '') || 'Manama'}</span>
+                      <span className="truncate">{docBranch?.name?.replace('Al Rabeesh ', '').replace('Al Rabeeh ', '') || 'Manama'}</span>
                     </div>
                   </div>
+                </div>
+
+                {/* Doctor Specialty (Dental / Ortho / Both), Gender & Portal Login ID Strip */}
+                <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                  <DepartmentBadge department={resolveDoctorDepartment(doc)} size="sm" />
+                  <GenderBadge gender={resolvePersonGender(doc)} size="sm" />
+                  {(() => {
+                    const docUser = findDoctorUser(doc, users);
+                    const loginId = docUser?.username || deriveDoctorUsername(doc.name);
+                    return (
+                      <span
+                        title={`Doctor Portal Login ID: ${loginId}`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
+                      >
+                        <KeyRound className="w-2.5 h-2.5 text-blue-500" />
+                        <span>@{loginId}</span>
+                      </span>
+                    );
+                  })()}
                 </div>
 
                 {/* Schedule and Contact */}
@@ -321,11 +418,21 @@ export default function DoctorManagement() {
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-400 text-[10px] font-bold uppercase block">Working Hours</span>
-                    <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                      <Clock className="w-3 h-3 text-blue-500" />
-                      {doc.start_time} - {doc.end_time}
-                    </span>
+                    <span className="text-slate-400 text-[10px] font-bold uppercase block">Assigned Shift</span>
+                    {(() => {
+                      const resolved = resolveDoctorSchedule(doc, settings);
+                      return (
+                        <div className="space-y-0.5">
+                          <span className="font-extrabold text-[11px] text-blue-600 dark:text-blue-400 block truncate">
+                            {resolved.shift_label}
+                          </span>
+                          <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1 text-[11px]">
+                            <Clock className="w-3 h-3 text-blue-500 shrink-0" />
+                            <span>{formatTime12h(resolved.start_time)} – {formatTime12h(resolved.end_time)}</span>
+                          </span>
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div>
                     <span className="text-slate-400 text-[10px] font-bold uppercase block">Phone</span>
@@ -416,7 +523,38 @@ export default function DoctorManagement() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
-                    Specialty / Department
+                    Clinical Department *
+                  </label>
+                  <select
+                    value={formDepartment}
+                    onChange={(e) => setFormDepartment(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold text-slate-900 dark:text-white cursor-pointer"
+                  >
+                    <option value="DENTAL">🦷 Dental</option>
+                    <option value="ORTHO">😁 Orthodontics (Ortho)</option>
+                    <option value="BOTH">🦷+😁 Both (Dental & Ortho)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                    Doctor Gender *
+                  </label>
+                  <select
+                    value={formGender}
+                    onChange={(e) => setFormGender(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold text-slate-900 dark:text-white cursor-pointer"
+                  >
+                    <option value="MALE">♂ Male</option>
+                    <option value="FEMALE">♀ Female</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                    Specialty Title
                   </label>
                   <input
                     type="text"
@@ -470,27 +608,59 @@ export default function DoctorManagement() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
-                    Start Time
+                    Duty Shift Template
+                  </label>
+                  <select
+                    value={formShiftId}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFormShiftId(val);
+                      const tpl = shiftTemplates.find((t) => t.id === val);
+                      if (tpl) {
+                        setFormStartTime(tpl.start_time);
+                        setFormEndTime(tpl.end_time);
+                      }
+                    }}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold text-slate-900 dark:text-white cursor-pointer"
+                  >
+                    {shiftTemplates.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.short_label} ({formatTime12h(t.start_time)} – {formatTime12h(t.end_time)})
+                      </option>
+                    ))}
+                    <option value="CUSTOM">Custom Timing</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                    Start ({formatTime12h(formStartTime)})
                   </label>
                   <input
                     type="time"
                     value={formStartTime}
-                    onChange={(e) => setFormStartTime(e.target.value)}
+                    onChange={(e) => {
+                      setFormShiftId('CUSTOM');
+                      setFormStartTime(e.target.value);
+                    }}
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold text-slate-900 dark:text-white"
                   />
                 </div>
 
                 <div>
                   <label className="block font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
-                    End Time
+                    End ({formatTime12h(formEndTime)})
                   </label>
                   <input
                     type="time"
                     value={formEndTime}
-                    onChange={(e) => setFormEndTime(e.target.value)}
+                    onChange={(e) => {
+                      setFormShiftId('CUSTOM');
+                      setFormEndTime(e.target.value);
+                    }}
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold text-slate-900 dark:text-white"
                   />
                 </div>
@@ -520,6 +690,45 @@ export default function DoctorManagement() {
                     placeholder="+973 3912 3456"
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl text-slate-900 dark:text-white"
                   />
+                </div>
+              </div>
+
+              {/* Doctor Portal Login Credentials */}
+              <div className="p-3.5 bg-blue-50/70 dark:bg-blue-950/25 rounded-2xl border border-blue-200/80 dark:border-blue-800/60 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-extrabold uppercase text-blue-700 dark:text-blue-300 text-[11px] flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Doctor Portal Login Credentials</span>
+                  </span>
+                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                    Role: DOCTOR
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                      Login Username
+                    </label>
+                    <input
+                      type="text"
+                      value={formLoginUsername}
+                      onChange={(e) => setFormLoginUsername(e.target.value)}
+                      placeholder={formName ? deriveDoctorUsername(formName) : 'e.g. dr_salman'}
+                      className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-mono font-bold text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                      Login Password
+                    </label>
+                    <input
+                      type="text"
+                      value={formLoginPassword}
+                      onChange={(e) => setFormLoginPassword(e.target.value)}
+                      placeholder="doc123"
+                      className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-mono font-bold text-slate-900 dark:text-white"
+                    />
+                  </div>
                 </div>
               </div>
 

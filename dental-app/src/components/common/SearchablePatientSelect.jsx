@@ -1,10 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Search, ChevronDown, Check, X, User, CreditCard, Phone, FileText } from 'lucide-react';
+import { DepartmentBadge, GenderBadge, resolvePersonGender } from './ClinicalIdentityBadges';
 
 export default function SearchablePatientSelect({ 
   patients = [], 
   selectedPatientId, 
   onSelectPatient,
+  onSelect,
+  patientDepartmentMap = {},
   placeholder = "Search patient by Name, CPR, Mobile, File No..."
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -46,7 +49,8 @@ export default function SearchablePatientSelect({
   }, [isOpen]);
 
   const handleSelect = (patient) => {
-    onSelectPatient(patient.id);
+    const cb = onSelectPatient || onSelect;
+    if (cb) cb(patient.id);
     setIsOpen(false);
     setSearchQuery('');
   };
@@ -68,6 +72,10 @@ export default function SearchablePatientSelect({
               <span className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
                 {selectedPatient.full_name_en}
               </span>
+              <GenderBadge gender={resolvePersonGender(selectedPatient)} size="xs" compact={true} />
+              {patientDepartmentMap[selectedPatient.id] && patientDepartmentMap[selectedPatient.id] !== 'NONE' && (
+                <DepartmentBadge department={patientDepartmentMap[selectedPatient.id]} size="xs" compact={true} />
+              )}
               <span className="text-[11px] text-slate-400 dark:text-slate-400 hidden sm:inline truncate">
                 • CPR: {selectedPatient.cpr_number || 'N/A'}
               </span>
@@ -131,13 +139,17 @@ export default function SearchablePatientSelect({
                         className="w-9 h-9 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-extrabold text-xs sm:text-sm truncate">
                             {p.full_name_en}
                           </span>
                           <span className="px-1.5 py-0.2 text-[10px] font-black uppercase bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 rounded border border-blue-200 dark:border-blue-800 shrink-0">
                             {p.file_number}
                           </span>
+                          <GenderBadge gender={resolvePersonGender(p)} size="xs" compact={true} />
+                          {patientDepartmentMap[p.id] && patientDepartmentMap[p.id] !== 'NONE' && (
+                            <DepartmentBadge department={patientDepartmentMap[p.id]} size="xs" compact={true} />
+                          )}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-2 mt-0.5 truncate">
                           <span>CPR: <strong className="text-slate-700 dark:text-slate-300">{p.cpr_number || 'N/A'}</strong></span>

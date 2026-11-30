@@ -242,6 +242,36 @@ function ensureSchemaUpToDate($db) {
             ('srv-9', 'Surgical Tooth / Impacted Molar Extraction', 'Oral Surgery', 45.000, 45, 1, 'Surgical tooth removal under local anesthesia', 1),
             ('srv-10', 'Orthodontic Consultation & Wire Adjustment', 'Orthodontics', 25.000, 30, 1, 'Monthly bracket tightening & archwire alignment', 1);");
         }
+        // 13. Ensure settings_json column in system_settings for global UI Menu/Header/Footer colors across all locations
+        try {
+            $setCols = $db->query("SHOW COLUMNS FROM `system_settings` LIKE 'settings_json'")->fetchAll();
+            if (empty($setCols)) {
+                $db->exec("ALTER TABLE `system_settings` ADD COLUMN `settings_json` LONGTEXT NULL;");
+            }
+        } catch (Exception $e) {}
+
+        // 14. Ensure v1.0.0 Dental/Ortho Case Files, Treatment Plans, Sittings, Follow-ups, Collections, Audit Logs & Version Releases tables exist
+        $jsonStoreTables = [
+            'case_files',
+            'treatment_plans',
+            'treatment_sittings',
+            'follow_ups',
+            'collections',
+            'audit_logs',
+            'version_releases'
+        ];
+        foreach ($jsonStoreTables as $jTbl) {
+            $db->exec("CREATE TABLE IF NOT EXISTS `$jTbl` (
+                `id` VARCHAR(80) PRIMARY KEY,
+                `branch_id` VARCHAR(50) NULL,
+                `patient_id` VARCHAR(50) NULL,
+                `payload_json` LONGTEXT NOT NULL,
+                `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                INDEX `idx_branch` (`branch_id`),
+                INDEX `idx_patient` (`patient_id`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;");
+        }
     } catch (Exception $e) {
         // Silently continue if permissions or already modified
     }
@@ -587,8 +617,8 @@ if ($method === 'POST' && $action === 'push') {
             } elseif ($entityType === 'settings') {
                 if ($operation === 'INSERT' || $operation === 'UPDATE') {
                     $stmt = $db->prepare("
-                        INSERT INTO system_settings (id, clinic_name, theme, timezone, date_format, currency_code, currency_symbol, currency_decimals, reader_ws_url, reader_rest_url, updated_at)
-                        VALUES (:id, :clinic_name, :theme, :timezone, :date_format, :currency_code, :currency_symbol, :currency_decimals, :reader_ws_url, :reader_rest_url, NOW())
+                        INSERT INTO system_settings (id, clinic_name, theme, timezone, date_format, currency_code, currency_symbol, currency_decimals, reader_ws_url, reader_rest_url, settings_json, updated_at)
+                        VALUES (:id, :clinic_name, :theme, :timezone, :date_format, :currency_code, :currency_symbol, :currency_decimals, :reader_ws_url, :reader_rest_url, :settings_json, NOW())
                         ON DUPLICATE KEY UPDATE
                             clinic_name = VALUES(clinic_name),
                             theme = VALUES(theme),
@@ -599,11 +629,12 @@ if ($method === 'POST' && $action === 'push') {
                             currency_decimals = VALUES(currency_decimals),
                             reader_ws_url = VALUES(reader_ws_url),
                             reader_rest_url = VALUES(reader_rest_url),
+                            settings_json = VALUES(settings_json),
                             updated_at = NOW()
                     ");
                     $stmt->execute([
                         ':id' => $payload['id'] ?? 'clinic_settings',
-                        ':clinic_name' => $payload['clinic_name'] ?? 'Al Rabeesh Dental Specialty Center',
+                        ':clinic_name' => $payload['clinic_name'] ?? 'Al Rabeeh Dental & Orthodontic Center',
                         ':theme' => $payload['theme'] ?? 'light',
                         ':timezone' => $payload['timezone'] ?? 'Asia/Bahrain',
                         ':date_format' => $payload['date_format'] ?? 'DD/MM/YYYY',
@@ -611,8 +642,30 @@ if ($method === 'POST' && $action === 'push') {
                         ':currency_symbol' => $payload['currency_symbol'] ?? 'BD',
                         ':currency_decimals' => $payload['currency_decimals'] ?? 3,
                         ':reader_ws_url' => $payload['reader_ws_url'] ?? 'ws://localhost:5060/SCardRead',
-                        ':reader_rest_url' => $payload['reader_rest_url'] ?? 'http://localhost:5050/api/operation/ReadCard'
+                        ':reader_rest_url' => $payload['reader_rest_url'] ?? 'http://localhost:5050/api/operation/ReadCard',
+                        ':settings_json' => json_encode($payload, JSON_UNESCAPED_UNICODE)
                     ]);
+                }
+            } elseif (in_array($entityType, ['case_files', 'treatment_plans', 'treatment_sittings', 'follow_ups', 'collections', 'audit_logs', 'version_releases'], true)) {
+                if ($operation === 'INSERT' || $operation === 'UPDATE') {
+                    $stmt = $db->prepare("
+                        INSERT INTO `$entityType` (id, branch_id, patient_id, payload_json, updated_at)
+                        VALUES (:id, :branch_id, :patient_id, :payload_json, NOW())
+                        ON DUPLICATE KEY UPDATE
+                            branch_id = VALUES(branch_id),
+                            patient_id = VALUES(patient_id),
+                            payload_json = VALUES(payload_json),
+                            updated_at = NOW()
+                    ");
+                    $stmt->execute([
+                        ':id' => $payload['id'] ?? $entityId,
+                        ':branch_id' => $payload['branch_id'] ?? null,
+                        ':patient_id' => $payload['patient_id'] ?? null,
+                        ':payload_json' => json_encode($payload, JSON_UNESCAPED_UNICODE)
+                    ]);
+                } elseif ($operation === 'DELETE' && $entityType !== 'audit_logs') {
+                    $stmt = $db->prepare("DELETE FROM `$entityType` WHERE id = :id");
+                    $stmt->execute([':id' => $payload['id'] ?? $entityId]);
                 }
             }
 
@@ -661,7 +714,7 @@ if ($method === 'GET' && $action === 'pull') {
     $since = isset($_GET['since']) ? $_GET['since'] : '1970-01-01 00:00:00';
 
     $branches = $db->query("SELECT * FROM branches WHERE updated_at >= '$since'")->fetchAll();
-    $users = $db->query("SELECT id, username, full_name, branch_id, role, is_active, updated_at FROM users WHERE updated_at >= '$since'")->fetchAll();
+    $users = $db->query("SELECT id, username, password_hash, full_name, branch_id, role, email, phone, is_active, updated_at FROM users WHERE updated_at >= '$since'")->fetchAll();
     $patients = $db->query("SELECT * FROM patients WHERE updated_at >= '$since'")->fetchAll();
     $appointments = $db->query("SELECT * FROM appointments WHERE updated_at >= '$since'")->fetchAll();
     $doctors = $db->query("SELECT * FROM doctors WHERE updated_at >= '$since'")->fetchAll();
@@ -685,10 +738,24 @@ if ($method === 'GET' && $action === 'pull') {
         } catch (Exception $e2) {}
     }
 
+    $extraStores = [];
+    foreach (['case_files', 'treatment_plans', 'treatment_sittings', 'follow_ups', 'collections', 'audit_logs', 'version_releases'] as $jTbl) {
+        $extraStores[$jTbl] = [];
+        try {
+            $extraStores[$jTbl] = $db->query("SELECT * FROM `$jTbl` WHERE (updated_at >= '$since' OR created_at >= '$since') ORDER BY created_at DESC LIMIT 1000")->fetchAll();
+        } catch (Exception $e) {}
+    }
+
+    $systemSettings = [];
+    try {
+        $systemSettings = $db->query("SELECT * FROM system_settings WHERE updated_at >= '$since'")->fetchAll();
+    } catch (Exception $e) {}
+
     echo json_encode([
         'success' => true,
         'serverTime' => date('Y-m-d H:i:s'),
         'data' => [
+            'settings' => $systemSettings,
             'branches' => $branches,
             'users' => $users,
             'patients' => $patients,
@@ -696,7 +763,14 @@ if ($method === 'GET' && $action === 'pull') {
             'doctors' => $doctors,
             'services' => $services,
             'vitals' => $vitals,
-            'attachments' => $attachments
+            'attachments' => $attachments,
+            'case_files' => $extraStores['case_files'],
+            'treatment_plans' => $extraStores['treatment_plans'],
+            'treatment_sittings' => $extraStores['treatment_sittings'],
+            'follow_ups' => $extraStores['follow_ups'],
+            'collections' => $extraStores['collections'],
+            'audit_logs' => $extraStores['audit_logs'],
+            'version_releases' => $extraStores['version_releases']
         ]
     ]);
     exit();

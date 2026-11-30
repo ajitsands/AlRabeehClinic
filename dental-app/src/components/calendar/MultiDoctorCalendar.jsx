@@ -1,9 +1,26 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { db } from '../../db/indexedDB';
-import { useApp, generateClinicTimeSlots, isSlotInBreak } from '../../context/AppContext';
+import {
+  useApp,
+  generateClinicTimeSlots,
+  isSlotInBreak,
+  getEffectiveCalendarBounds,
+  resolveDoctorSchedule,
+  getDoctorSlotBlockStatus,
+  validateDoctorBookingRange,
+  formatTime12h
+} from '../../context/AppContext';
 import { syncEngine } from '../../services/syncEngine';
 import confetti from 'canvas-confetti';
 import SearchablePatientSelect from '../common/SearchablePatientSelect';
+import {
+  DepartmentBadge,
+  GenderBadge,
+  resolveDoctorDepartment,
+  resolvePersonGender,
+  resolveServiceDepartment,
+  buildPatientDepartmentMap
+} from '../common/ClinicalIdentityBadges';
 import { 
   Calendar as CalendarIcon, 
   ChevronLeft, 
@@ -31,24 +48,70 @@ import {
   CalendarX,
   HelpCircle,
   RotateCcw,
-  History
+  History,
+  Lock,
+  ChevronDown,
+  Search,
+  Users
 } from 'lucide-react';
 
 export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen, setIsModalOpen, preselectedSlot, setPreselectedSlot }) {
   const { formatCurrency, formatDate, showToast, settings, activeBranchId, activeBranch, branches, reconcileDoctorAccounts, currentUser } = useApp();
 
-  const timeSlots = generateClinicTimeSlots(
-    settings.clinic_open_time || '09:00',
-    settings.clinic_close_time || '17:30',
-    settings.slot_interval_mins || 30
-  );
-
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [doctors, setDoctors] = useState([]);
+  const [allDoctorsGlobal, setAllDoctorsGlobal] = useState([]);
   const [services, setServices] = useState([]);
   const [patients, setPatients] = useState([]);
   const [appointments, setAppointments] = useState([]);
-  const [selectedDoctorFilter, setSelectedDoctorFilter] = useState('ALL');
+  const [allPatientAppointments, setAllPatientAppointments] = useState([]);
+  const [caseFiles, setCaseFiles] = useState([]);
+  const [treatmentPlans, setTreatmentPlans] = useState([]);
+
+  // Multi-Select Doctor Filter State ('ALL' mode + multi-selected doctor IDs)
+  const [isAllDoctorsSelected, setIsAllDoctorsSelected] = useState(true);
+  const [selectedDoctorIds, setSelectedDoctorIds] = useState([]);
+  const [isDoctorDropdownOpen, setIsDoctorDropdownOpen] = useState(false);
+  const [doctorFilterSearch, setDoctorFilterSearch] = useState('');
+  const doctorDropdownRef = useRef(null);
+
+  useEffect(() => {
+    setIsAllDoctorsSelected(true);
+    setSelectedDoctorIds([]);
+    setDoctorFilterSearch('');
+  }, [activeBranchId]);
+
+  useEffect(() => {
+    const handleOutsideClick = (event) => {
+      if (doctorDropdownRef.current && !doctorDropdownRef.current.contains(event.target)) {
+        setIsDoctorDropdownOpen(false);
+      }
+    };
+    const handleEsc = (event) => {
+      if (event.key === 'Escape') {
+        setIsDoctorDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, []);
+
+  const effectiveBounds = getEffectiveCalendarBounds(settings, doctors);
+  const timeSlots = generateClinicTimeSlots(
+    effectiveBounds.openTime,
+    effectiveBounds.closeTime,
+    settings.slot_interval_mins || 30
+  );
+
+  const findFirstOpenSlotForDoctor = (docId, dateStr) => {
+    const docObj = doctors.find((d) => d.id === docId);
+    const openSlot = timeSlots.find((t) => !getDoctorSlotBlockStatus(docObj, dateStr, t, settings).blocked);
+    return openSlot || timeSlots[0] || '09:00';
+  };
 
   // Appointment Details Modal
   const [activeAppointment, setActiveAppointment] = useState(null);
@@ -106,15 +169,24 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
 
     const srvs = await db.services.filter(s => s.is_active).toArray();
     const pts = await db.patients.toArray(); // Global access to all patients
+    const [globalApps, cfs, tps] = await Promise.all([
+      db.appointments.toArray(),
+      db.case_files ? db.case_files.toArray() : Promise.resolve([]),
+      db.treatment_plans ? db.treatment_plans.toArray() : Promise.resolve([])
+    ]);
     
     // Filter appointments for current date and active branch
-    const allApps = await db.appointments.where('appointment_date').equals(selectedDate).toArray();
+    const allApps = globalApps.filter(a => a.appointment_date === selectedDate);
     const apps = allApps.filter(a => !a.branch_id || a.branch_id === activeBranchId);
 
+    setAllDoctorsGlobal(allDocs);
     setDoctors(docs.length > 0 ? docs : allDocs.filter(d => d.is_active !== false)); // Fallback to all docs if none mapped
     setServices(srvs);
     setPatients(pts);
     setAppointments(apps);
+    setAllPatientAppointments(globalApps);
+    setCaseFiles(cfs);
+    setTreatmentPlans(tps);
 
     if (docs.length > 0) {
       if (!bookingDoctorId || !docs.some(d => d.id === bookingDoctorId)) {
@@ -125,13 +197,26 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
 
   useEffect(() => {
     loadData();
-  }, [selectedDate, activeBranchId]);
+  }, [selectedDate, activeBranchId, settings.doctor_schedules, settings.shift_templates]);
+
+  // Ensure bookingStartTime defaults to a valid open shift slot when opening top "Book Appointment" modal
+  useEffect(() => {
+    if (isModalOpen && bookingDoctorId) {
+      const targetDoc = doctors.find((d) => d.id === bookingDoctorId);
+      if (targetDoc && getDoctorSlotBlockStatus(targetDoc, selectedDate, bookingStartTime, settings).blocked) {
+        setBookingStartTime(findFirstOpenSlotForDoctor(bookingDoctorId, selectedDate));
+      }
+    }
+  }, [isModalOpen, bookingDoctorId, selectedDate]);
 
   // Handle Opening Booking Modal from a specific slot
   const handleSlotClick = (doctorId, timeSlot) => {
-    // 1. Check if slot falls in Clinic Break Time
-    if (isSlotInBreak(timeSlot, settings)) {
-      showToast(`Clinic is on ${settings.break_label || 'Lunch Break'} (${settings.break_start_time} - ${settings.break_end_time}). No appointments or consultations can be scheduled during break.`, 'warning');
+    const targetDoc = doctors.find(d => d.id === doctorId);
+
+    // 1. Strict Doctor Shift, Off-Day, Leave Date & Clinic Break Block Check (Applies to ALL users)
+    const blockStatus = getDoctorSlotBlockStatus(targetDoc, selectedDate, timeSlot, settings);
+    if (blockStatus.blocked) {
+      showToast(blockStatus.reason, 'warning', 4500);
       return;
     }
 
@@ -170,7 +255,7 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
     }
   };
 
-  // Save New Appointment with Break Time Validation
+  // Save New Appointment with Strict Shift & Break Time Validation
   const handleSaveAppointment = async (e) => {
     e.preventDefault();
     if (!bookingDoctorId || !bookingPatientId || !bookingStartTime) {
@@ -178,18 +263,17 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
       return;
     }
 
+    const targetDoc = doctors.find(d => d.id === bookingDoctorId);
     const startIndex = timeSlots.indexOf(bookingStartTime);
     const count = Number(bookingSlotCount);
     const endIndex = startIndex + count;
-    const calculatedEndTime = timeSlots[endIndex] || settings.clinic_close_time || '17:30';
+    const calculatedEndTime = timeSlots[endIndex] || effectiveBounds.closeTime || '20:00';
 
-    // 1. Break Time Collision Check
-    for (let i = startIndex; i < endIndex; i++) {
-      const slotT = timeSlots[i];
-      if (slotT && isSlotInBreak(slotT, settings)) {
-        showToast(`Cannot book: Appointment spans into Clinic ${settings.break_label || 'Lunch Break'} (${settings.break_start_time} - ${settings.break_end_time})!`, 'error');
-        return;
-      }
+    // 1. Strict Doctor Shift, Off-Day, Leave & Break Validation Across All Spanned Slots
+    const rangeCheck = validateDoctorBookingRange(targetDoc, selectedDate, bookingStartTime, count, timeSlots, settings);
+    if (rangeCheck.blocked) {
+      showToast(rangeCheck.reason, 'error', 5000);
+      return;
     }
 
     // 2. Doctor Schedule Collision Check
@@ -279,17 +363,15 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
     }
 
     const endIndex = startIndex + slotCount;
-    const calculatedEndTime = timeSlots[endIndex] || settings.clinic_close_time || '17:30';
+    const calculatedEndTime = timeSlots[endIndex] || effectiveBounds.closeTime || '20:00';
 
-    // 2. Break Time Check
-    for (let i = startIndex; i < endIndex; i++) {
-      const slotT = timeSlots[i];
-      if (slotT && isSlotInBreak(slotT, settings)) {
-        showToast(`Cannot move appointment: Spans into Clinic ${settings.break_label || 'Lunch Break'} (${settings.break_start_time} - ${settings.break_end_time})!`, 'error');
-        setDraggedAppointment(null);
-        setDragOverTarget(null);
-        return;
-      }
+    // 2. Strict Doctor Shift, Off-Day, Leave & Break Validation Across All Spanned Slots
+    const dropRangeCheck = validateDoctorBookingRange(targetDoc, selectedDate, targetStartTime, slotCount, timeSlots, settings);
+    if (dropRangeCheck.blocked) {
+      showToast(dropRangeCheck.reason, 'error', 5000);
+      setDraggedAppointment(null);
+      setDragOverTarget(null);
+      return;
     }
 
     // 3. Collision Check for Target Doctor on this date
@@ -348,18 +430,17 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
       return;
     }
 
+    const targetDoc = doctors.find(d => d.id === rescheduleDoctorId);
     const startIndex = timeSlots.indexOf(rescheduleStartTime);
     const count = Number(rescheduleSlotCount);
     const endIndex = startIndex + count;
-    const calculatedEndTime = timeSlots[endIndex] || settings.clinic_close_time || '17:30';
+    const calculatedEndTime = timeSlots[endIndex] || effectiveBounds.closeTime || '20:00';
 
-    // 1. Break Time Check
-    for (let i = startIndex; i < endIndex; i++) {
-      const slotT = timeSlots[i];
-      if (slotT && isSlotInBreak(slotT, settings)) {
-        showToast(`Cannot reschedule: Time spans into Clinic ${settings.break_label || 'Lunch Break'} (${settings.break_start_time} - ${settings.break_end_time})!`, 'error');
-        return;
-      }
+    // 1. Strict Doctor Shift, Off-Day, Leave & Break Validation Across All Spanned Slots
+    const reschedRangeCheck = validateDoctorBookingRange(targetDoc, rescheduleDate, rescheduleStartTime, count, timeSlots, settings);
+    if (reschedRangeCheck.blocked) {
+      showToast(reschedRangeCheck.reason, 'error', 5000);
+      return;
     }
 
     // 2. Doctor Collision Check on target date
@@ -511,14 +592,116 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
     );
   });
 
-  const displayedDoctors = selectedDoctorFilter === 'ALL'
-    ? doctors
-    : doctors.filter(d => d.id === selectedDoctorFilter);
+  const displayedDoctors = useMemo(() => {
+    if (isAllDoctorsSelected) return doctors;
+    const selectedSet = new Set(selectedDoctorIds);
+    return doctors.filter((d) => selectedSet.has(d.id));
+  }, [isAllDoctorsSelected, selectedDoctorIds, doctors]);
 
-  // Status Counts for Selected Date & Doctor Filter
-  const activeAppointments = selectedDoctorFilter === 'ALL'
+  const isDoctorChecked = (docId) => {
+    if (isAllDoctorsSelected) return true;
+    return selectedDoctorIds.includes(docId);
+  };
+
+  const handleSelectAllDoctors = () => {
+    setIsAllDoctorsSelected(true);
+    setSelectedDoctorIds(doctors.map((d) => d.id));
+  };
+
+  const handleClearSelectedDoctors = () => {
+    setIsAllDoctorsSelected(false);
+    setSelectedDoctorIds([]);
+  };
+
+  const handleToggleAllDoctors = () => {
+    if (isAllDoctorsSelected || (doctors.length > 0 && displayedDoctors.length === doctors.length)) {
+      handleClearSelectedDoctors();
+    } else {
+      handleSelectAllDoctors();
+    }
+  };
+
+  const handleToggleDoctorInFilter = (docId) => {
+    const baseIds = isAllDoctorsSelected ? doctors.map((d) => d.id) : selectedDoctorIds;
+    const exists = baseIds.includes(docId);
+    const nextIds = exists ? baseIds.filter((id) => id !== docId) : [...baseIds, docId];
+    const validDocIds = new Set(doctors.map((d) => d.id));
+    const normalizedNext = nextIds.filter((id) => validDocIds.has(id));
+
+    if (doctors.length > 0 && normalizedNext.length === doctors.length) {
+      setIsAllDoctorsSelected(true);
+      setSelectedDoctorIds(normalizedNext);
+    } else {
+      setIsAllDoctorsSelected(false);
+      setSelectedDoctorIds(normalizedNext);
+    }
+  };
+
+  const handleSelectOnlyDoctor = (docId) => {
+    setIsAllDoctorsSelected(false);
+    setSelectedDoctorIds([docId]);
+  };
+
+  const handleSelectDepartmentDoctors = (deptTarget) => {
+    const matchedIds = doctors
+      .filter((d) => {
+        const dept = resolveDoctorDepartment(d);
+        return dept === deptTarget || dept === 'BOTH';
+      })
+      .map((d) => d.id);
+
+    if (doctors.length > 0 && matchedIds.length === doctors.length) {
+      setIsAllDoctorsSelected(true);
+      setSelectedDoctorIds(matchedIds);
+    } else {
+      setIsAllDoctorsSelected(false);
+      setSelectedDoctorIds(matchedIds);
+    }
+  };
+
+  const filteredDropdownDoctors = useMemo(() => {
+    const q = doctorFilterSearch.trim().toLowerCase();
+    if (!q) return doctors;
+    return doctors.filter(
+      (d) =>
+        (d.name && d.name.toLowerCase().includes(q)) ||
+        (d.chair_number && d.chair_number.toLowerCase().includes(q)) ||
+        (d.specialty && d.specialty.toLowerCase().includes(q))
+    );
+  }, [doctors, doctorFilterSearch]);
+
+  const doctorDropdownLabel = useMemo(() => {
+    if (isAllDoctorsSelected || (doctors.length > 0 && displayedDoctors.length === doctors.length)) {
+      return `All Doctors (${doctors.length})`;
+    }
+    if (displayedDoctors.length === 0) {
+      return `Select Doctors (0/${doctors.length})`;
+    }
+    if (displayedDoctors.length === 1) {
+      const d = displayedDoctors[0];
+      return `${d.name} (${d.chair_number})`;
+    }
+    return `${displayedDoctors.length} Doctors Selected (${displayedDoctors.length}/${doctors.length})`;
+  }, [isAllDoctorsSelected, doctors.length, displayedDoctors]);
+
+  const patientDepartmentMap = useMemo(
+    () =>
+      buildPatientDepartmentMap({
+        patients,
+        appointments: allPatientAppointments,
+        services,
+        doctors: allDoctorsGlobal.length > 0 ? allDoctorsGlobal : doctors,
+        caseFiles,
+        treatmentPlans
+      }),
+    [patients, allPatientAppointments, services, allDoctorsGlobal, doctors, caseFiles, treatmentPlans]
+  );
+
+  // Status Counts for Selected Date & Multi-Doctor Filter
+  const displayedDoctorIdSet = useMemo(() => new Set(displayedDoctors.map((d) => d.id)), [displayedDoctors]);
+  const activeAppointments = isAllDoctorsSelected
     ? appointments
-    : appointments.filter(a => a.doctor_id === selectedDoctorFilter);
+    : appointments.filter((a) => displayedDoctorIdSet.has(a.doctor_id));
 
   const confirmedCount = activeAppointments.filter(a => a.status === 'CONFIRMED' || a.status === 'SCHEDULED' || !a.status).length;
   const checkedInCount = activeAppointments.filter(a => a.status === 'CHECKED_IN').length;
@@ -547,7 +730,7 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
   return (
     <div className="space-y-4">
       {/* Top Header & Calendar Controls */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col lg:flex-row items-center justify-between gap-4">
+      <div className="relative z-30 bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col lg:flex-row items-center justify-between gap-4">
         
         {/* Date Selector Navigation */}
         <div className="flex items-center gap-2">
@@ -635,28 +818,287 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
             </span>
           </div>
 
-          {/* Doctor Filter */}
-          <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200 dark:border-slate-700">
-            <Filter className="w-3.5 h-3.5 text-slate-400" />
-            <select
-              value={selectedDoctorFilter}
-              onChange={(e) => setSelectedDoctorFilter(e.target.value)}
-              className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold py-1.5 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 focus:outline-none cursor-pointer"
+          {/* Multi-Select Doctor Filter Dropdown */}
+          <div ref={doctorDropdownRef} className="relative flex items-center gap-1.5 pl-2 border-l border-slate-200 dark:border-slate-700">
+            <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <button
+              type="button"
+              onClick={() => setIsDoctorDropdownOpen((prev) => !prev)}
+              className={`flex items-center justify-between gap-2 min-w-[215px] max-w-[300px] text-xs font-bold py-1.5 px-3 rounded-xl border transition cursor-pointer shadow-2xs ${
+                !isAllDoctorsSelected
+                  ? 'bg-[#1C8DCD]/10 dark:bg-[#1C8DCD]/20 text-[#1C8DCD] dark:text-sky-300 border-[#1C8DCD]/40'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+              title="Select one, multiple, or all doctors on the calendar"
             >
-              <option value="ALL">All Doctors ({doctors.length})</option>
-              {doctors.map(d => (
-                <option key={d.id} value={d.id}>{d.name} ({d.chair_number})</option>
-              ))}
-            </select>
+              <div className="flex items-center gap-1.5 min-w-0 truncate">
+                {!isAllDoctorsSelected && displayedDoctors.length > 1 && (
+                  <div className="flex -space-x-1 shrink-0">
+                    {displayedDoctors.slice(0, 3).map((d) => (
+                      <span
+                        key={d.id}
+                        className="w-2.5 h-2.5 rounded-full ring-1 ring-white dark:ring-slate-900"
+                        style={{ backgroundColor: d.color_tag || '#1C8DCD' }}
+                      />
+                    ))}
+                  </div>
+                )}
+                <span className="truncate">{doctorDropdownLabel}</span>
+              </div>
+              <ChevronDown className={`w-4 h-4 shrink-0 transition-transform ${isDoctorDropdownOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {isDoctorDropdownOpen && (
+              <div className="absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl z-50 overflow-hidden">
+                {/* Header & Quick Group Presets */}
+                <div className="p-3 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-[#1C8DCD]" />
+                      <span>Multi-Select Doctors</span>
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={handleSelectAllDoctors}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition cursor-pointer ${
+                          isAllDoctorsSelected
+                            ? 'bg-[#1C8DCD] text-white'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        All ({doctors.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectDepartmentDoctors('DENTAL')}
+                        className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 transition cursor-pointer"
+                      >
+                        Dental
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectDepartmentDoctors('ORTHO')}
+                        className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800 hover:bg-orange-100 transition cursor-pointer"
+                      >
+                        Ortho
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearSelectedDoctors}
+                        className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 transition cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Instant Search Input */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={doctorFilterSearch}
+                      onChange={(e) => setDoctorFilterSearch(e.target.value)}
+                      placeholder="Search doctor name or chair..."
+                      className="w-full pl-8 pr-7 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#1C8DCD]/40"
+                    />
+                    {doctorFilterSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setDoctorFilterSearch('')}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Master "All Doctors" Checkbox Row */}
+                {!doctorFilterSearch.trim() && (
+                  <div
+                    onClick={handleToggleAllDoctors}
+                    className={`px-3 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 cursor-pointer transition ${
+                      isAllDoctorsSelected
+                        ? 'bg-[#1C8DCD]/10 dark:bg-[#1C8DCD]/20'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span
+                        className={`w-4 h-4 rounded-md flex items-center justify-center border transition ${
+                          isAllDoctorsSelected
+                            ? 'bg-[#1C8DCD] border-[#1C8DCD] text-white'
+                            : displayedDoctors.length > 0
+                            ? 'bg-[#1C8DCD]/20 border-[#1C8DCD] text-[#1C8DCD]'
+                            : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600'
+                        }`}
+                      >
+                        {isAllDoctorsSelected ? (
+                          <Check className="w-3 h-3 stroke-[3]" />
+                        ) : displayedDoctors.length > 0 ? (
+                          <span className="w-2 h-0.5 bg-[#1C8DCD] rounded-full" />
+                        ) : null}
+                      </span>
+                      <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                        All Doctors ({doctors.length})
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                      {isAllDoctorsSelected ? 'Click to uncheck all' : 'Click to select all'}
+                    </span>
+                  </div>
+                )}
+
+                {/* Individual Multi-Select Doctor Rows */}
+                <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {filteredDropdownDoctors.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No doctors match "{doctorFilterSearch}".
+                    </div>
+                  ) : (
+                    filteredDropdownDoctors.map((doc) => {
+                      const checked = isDoctorChecked(doc.id);
+                      const docDept = resolveDoctorDepartment(doc);
+                      return (
+                        <div
+                          key={doc.id}
+                          onClick={() => handleToggleDoctorInFilter(doc.id)}
+                          className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition group ${
+                            checked
+                              ? 'bg-sky-50/50 dark:bg-sky-950/20 hover:bg-sky-50 dark:hover:bg-sky-950/35'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className={`w-4 h-4 rounded-md shrink-0 flex items-center justify-center border transition ${
+                                checked
+                                  ? 'bg-[#1C8DCD] border-[#1C8DCD] text-white shadow-2xs'
+                                  : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600'
+                              }`}
+                            >
+                              {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                            </span>
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: doc.color_tag || '#1C8DCD' }}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {doc.name}{' '}
+                                <span className="font-semibold text-slate-500 dark:text-slate-400">
+                                  ({doc.chair_number})
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <DepartmentBadge department={docDept} size="xs" />
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSelectOnlyDoctor(doc.id);
+                              }}
+                              className="opacity-0 group-hover:opacity-100 px-1.5 py-0.5 rounded-md text-[10px] font-extrabold bg-slate-200/80 hover:bg-[#1C8DCD] text-slate-700 hover:text-white dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-[#1C8DCD] transition cursor-pointer"
+                              title={`View only ${doc.name}`}
+                            >
+                              Only
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Dropdown Footer */}
+                <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-[11px]">
+                  <span className="font-bold text-slate-600 dark:text-slate-300">
+                    Showing <strong className="text-[#1C8DCD]">{displayedDoctors.length}</strong> of {doctors.length} Doctors
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsDoctorDropdownOpen(false)}
+                    className="px-3 py-1 rounded-lg bg-[#1C8DCD] hover:bg-[#1676ad] text-white font-extrabold transition cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
       </div>
 
+      {/* Active Multi-Selected Doctors Chip Bar (Shown when subset is filtered) */}
+      {!isAllDoctorsSelected && displayedDoctors.length > 0 && (
+        <div className="bg-white dark:bg-slate-900 rounded-xl px-3.5 py-2 border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-extrabold text-slate-500 dark:text-slate-400 mr-1">
+              Selected Doctors ({displayedDoctors.length}/{doctors.length}):
+            </span>
+            {displayedDoctors.map((doc) => (
+              <span
+                key={doc.id}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: doc.color_tag || '#1C8DCD' }}
+                />
+                <span>{doc.name}</span>
+                <button
+                  type="button"
+                  onClick={() => handleToggleDoctorInFilter(doc.id)}
+                  className="text-slate-400 hover:text-rose-500 transition cursor-pointer"
+                  title={`Remove ${doc.name} from view`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={handleSelectAllDoctors}
+            className="text-xs font-extrabold text-[#1C8DCD] hover:underline cursor-pointer"
+          >
+            Show All Doctors ({doctors.length})
+          </button>
+        </div>
+      )}
+
       {/* SINGLE WINDOW MULTI-DOCTOR MATRIX */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+        {displayedDoctors.length === 0 ? (
+          <div className="p-10 text-center flex flex-col items-center justify-center gap-3">
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center">
+              <Users className="w-6 h-6" />
+            </div>
+            <div>
+              <h4 className="text-sm font-extrabold text-slate-800 dark:text-slate-200">
+                No Doctors Currently Selected
+              </h4>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Tick one or more doctors from the Multi-Select Doctor dropdown above, or show all doctors.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleSelectAllDoctors}
+              className="px-4 py-2 rounded-xl bg-[#1C8DCD] hover:bg-[#1676ad] text-white text-xs font-extrabold shadow-xs transition cursor-pointer"
+            >
+              Show All Doctors ({doctors.length})
+            </button>
+          </div>
+        ) : (
         <div className="overflow-x-auto">
-          <div style={{ minWidth: `${Math.max(1100, (displayedDoctors.length * 240) + 110)}px` }}>
+          <div style={{ minWidth: `${Math.max(640, (displayedDoctors.length * 240) + 110)}px` }}>
             
             {/* Table Header: Doctors Side-by-Side */}
             <div className="grid border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 sticky top-0 z-20"
@@ -669,30 +1111,55 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
               </div>
 
               {/* Doctor Columns */}
-              {displayedDoctors.map((doc) => (
-                <div 
-                  key={doc.id} 
-                  className="p-3 border-r border-slate-200 dark:border-slate-800 flex items-center gap-3"
-                  style={{ borderTop: `4px solid ${doc.color_tag}` }}
-                >
-                  <img
-                    src={doc.photo_url}
-                    alt={doc.name}
-                    className="w-10 h-10 rounded-full object-cover border-2 border-white dark:border-slate-700 shadow-xs shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <h4 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
-                      {doc.name}
-                    </h4>
-                    <p className="text-[11px] text-blue-600 dark:text-blue-400 font-semibold truncate">
-                      {doc.chair_number}
-                    </p>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                      {doc.specialty}
-                    </p>
+              {displayedDoctors.map((doc) => {
+                const docSched = resolveDoctorSchedule(doc, settings);
+                const dayCheck = getDoctorSlotBlockStatus(doc, selectedDate, docSched.start_time, settings);
+                const isWholeDayOff = dayCheck.blocked && (dayCheck.code === 'OFF_DAY' || dayCheck.code === 'DOCTOR_LEAVE');
+                const docDept = resolveDoctorDepartment(doc);
+                const docGender = resolvePersonGender(doc);
+
+                return (
+                  <div 
+                    key={doc.id} 
+                    className="p-3 border-r border-slate-200 dark:border-slate-800 flex items-center gap-3"
+                    style={{ borderTop: `4px solid ${doc.color_tag}` }}
+                  >
+                    <img
+                      src={doc.photo_url}
+                      alt={doc.name}
+                      className="w-10 h-10 rounded-full object-cover border-2 border-white dark:border-slate-700 shadow-xs shrink-0"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <h4 className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
+                          {doc.name}
+                        </h4>
+                      </div>
+                      {/* Doctor Specialty (Dental / Ortho / Both) & Gender (Male / Female) Icons */}
+                      <div className="flex flex-wrap items-center gap-1">
+                        <DepartmentBadge department={docDept} size="xs" />
+                        <GenderBadge gender={docGender} size="xs" compact={true} />
+                      </div>
+                      <p className="text-[11px] text-blue-600 dark:text-blue-400 font-semibold truncate">
+                        {doc.chair_number}
+                      </p>
+                      {isWholeDayOff ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-[10px] font-extrabold border border-rose-200 dark:border-rose-800">
+                          <Lock className="w-2.5 h-2.5 shrink-0" />
+                          <span className="truncate">{dayCheck.shortLabel}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 text-[10px] font-extrabold border border-sky-200 dark:border-sky-800 max-w-full">
+                          <Clock className="w-2.5 h-2.5 shrink-0 text-[#1C8DCD]" />
+                          <span className="truncate">
+                            {docSched.shift_label}: {formatTime12h(docSched.start_time)} – {formatTime12h(docSched.end_time)}
+                          </span>
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Matrix Body: Time Slot Rows */}
@@ -848,7 +1315,7 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
                               {/* Active / Confirmed Appointment Block */}
                               <div className="space-y-1">
                                 <div className="flex items-center justify-between gap-1">
-                                  <div className="flex items-center gap-1.5 min-w-0">
+                                  <div className="flex items-center gap-1 min-w-0">
                                     <GripVertical className="w-3.5 h-3.5 text-slate-400 opacity-60 group-hover:opacity-100 shrink-0 cursor-grab" />
                                     <span className="font-black text-xs sm:text-sm text-slate-900 dark:text-white truncate">
                                       {pt ? pt.full_name_en : 'Patient'}
@@ -875,9 +1342,21 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200 truncate">
-                                  <Sparkles className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                                  <span className="truncate">{srv ? srv.name : 'Dental Service'}</span>
+                                {/* Patient Specialty (Dental / Ortho / Both) & Gender (Male / Female) Icons on Calendar Card */}
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <DepartmentBadge
+                                    department={
+                                      (pt && patientDepartmentMap[pt.id] && patientDepartmentMap[pt.id] !== 'NONE'
+                                        ? patientDepartmentMap[pt.id]
+                                        : resolveServiceDepartment(srv) || resolveDoctorDepartment(doc))
+                                    }
+                                    size="xs"
+                                    compact={true}
+                                  />
+                                  {pt && <GenderBadge gender={resolvePersonGender(pt)} size="xs" compact={true} />}
+                                  <span className="text-[10px] font-bold text-slate-700 dark:text-slate-200 truncate flex-1">
+                                    • {srv ? srv.name : 'Dental Service'}
+                                  </span>
                                 </div>
 
                                 {pt?.cpr_number && (
@@ -896,6 +1375,43 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
                                   {formatCurrency(appStarting.estimated_fee)}
                                 </span>
                               </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      // 4. Strict Doctor Shift, Weekly Off-Day, Personal Break & Blocked Date Enforcement
+                      const slotBlock = getDoctorSlotBlockStatus(doc, selectedDate, timeSlot, settings);
+                      if (slotBlock.blocked) {
+                        return (
+                          <div
+                            key={`${doc.id}-${timeSlot}`}
+                            onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; }}
+                            onDragEnter={() => setDragOverTarget({ doctorId: doc.id, timeSlot })}
+                            onDragLeave={() => {
+                              if (dragOverTarget?.doctorId === doc.id && dragOverTarget?.timeSlot === timeSlot) {
+                                setDragOverTarget(null);
+                              }
+                            }}
+                            onDrop={() => handleDropAppointment(doc.id, timeSlot)}
+                            onClick={() => showToast(slotBlock.reason, 'warning', 4500)}
+                            className={`p-1 border-r border-slate-200 dark:border-slate-800/80 cursor-not-allowed flex items-center justify-center transition ${
+                              isHoveredForDrop
+                                ? 'bg-rose-100/80 dark:bg-rose-950/50 ring-2 ring-rose-500 ring-inset'
+                                : 'bg-slate-100/75 dark:bg-slate-900/75'
+                            }`}
+                            title={slotBlock.reason}
+                          >
+                            <div className="w-full h-full rounded-2xl border border-dashed border-slate-300 dark:border-slate-700/90 bg-slate-200/45 dark:bg-slate-800/45 flex flex-col items-center justify-center p-2 text-center select-none">
+                              <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-slate-600 dark:text-slate-300">
+                                <Lock className="w-3 h-3 text-rose-500 shrink-0" />
+                                <span className="truncate">{slotBlock.shortLabel}</span>
+                              </div>
+                              {slotBlock.schedule && (
+                                <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mt-0.5 truncate max-w-full">
+                                  Shift: {formatTime12h(slotBlock.schedule.start_time)} – {formatTime12h(slotBlock.schedule.end_time)} • Blocked
+                                </span>
+                              )}
                             </div>
                           </div>
                         );
@@ -982,6 +1498,7 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
 
           </div>
         </div>
+        )}
       </div>
 
       {/* NEW APPOINTMENT BOOKING MODAL */}
@@ -1022,6 +1539,7 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
                   patients={patients}
                   selectedPatientId={bookingPatientId}
                   onSelectPatient={setBookingPatientId}
+                  patientDepartmentMap={patientDepartmentMap}
                   placeholder="Search patient by Name, CPR, Mobile, File No..."
                 />
               </div>
@@ -1034,15 +1552,28 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
                   </label>
                   <select
                     value={bookingDoctorId}
-                    onChange={(e) => setBookingDoctorId(e.target.value)}
+                    onChange={(e) => {
+                      const nextDocId = e.target.value;
+                      setBookingDoctorId(nextDocId);
+                      const nextDoc = doctors.find((d) => d.id === nextDocId);
+                      if (nextDoc && getDoctorSlotBlockStatus(nextDoc, selectedDate, bookingStartTime, settings).blocked) {
+                        setBookingStartTime(findFirstOpenSlotForDoctor(nextDocId, selectedDate));
+                      }
+                    }}
                     required
                     className="w-full px-3.5 py-2.5 rounded-xl text-sm bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-medium"
                   >
-                    {doctors.map(d => (
-                      <option key={d.id} value={d.id}>
-                        {d.name} ({d.chair_number})
-                      </option>
-                    ))}
+                    {doctors.map(d => {
+                      const dSched = resolveDoctorSchedule(d, settings);
+                      const dDept = resolveDoctorDepartment(d);
+                      const dGender = resolvePersonGender(d) === 'FEMALE' ? '♀' : '♂';
+                      const deptTag = dDept === 'BOTH' ? 'Dental & Ortho' : dDept === 'ORTHO' ? 'Ortho' : 'Dental';
+                      return (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({dGender} • {deptTag} • {formatTime12h(dSched.start_time)}–{formatTime12h(dSched.end_time)})
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 
@@ -1077,10 +1608,11 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
                     className="w-full px-3 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                   >
                     {timeSlots.map(t => {
-                      const isBrk = isSlotInBreak(t, settings);
+                      const selDoc = doctors.find(d => d.id === bookingDoctorId);
+                      const blk = getDoctorSlotBlockStatus(selDoc, selectedDate, t, settings);
                       return (
-                        <option key={t} value={t} disabled={isBrk}>
-                          {t} {isBrk ? `⚠️ (${settings.break_label || 'Break Time'} - Closed)` : ''}
+                        <option key={t} value={t} disabled={blk.blocked}>
+                          {t} ({formatTime12h(t)}) {blk.blocked ? `🔒 ${blk.shortLabel}` : ''}
                         </option>
                       );
                     })}
@@ -1185,10 +1717,26 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
                   alt="Patient"
                   className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
                 />
-                <div>
-                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">
-                    {activeAppointment.patient?.full_name_en}
-                  </h4>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <h4 className="font-bold text-sm text-slate-900 dark:text-white">
+                      {activeAppointment.patient?.full_name_en}
+                    </h4>
+                    {activeAppointment.patient && (
+                      <>
+                        <DepartmentBadge
+                          department={
+                            patientDepartmentMap[activeAppointment.patient.id] &&
+                            patientDepartmentMap[activeAppointment.patient.id] !== 'NONE'
+                              ? patientDepartmentMap[activeAppointment.patient.id]
+                              : resolveServiceDepartment(activeAppointment.service) || 'DENTAL'
+                          }
+                          size="xs"
+                        />
+                        <GenderBadge gender={resolvePersonGender(activeAppointment.patient)} size="xs" />
+                      </>
+                    )}
+                  </div>
                   {activeAppointment.patient?.full_name_ar && (
                     <p className="text-xs text-slate-500 dark:text-slate-400 font-arabic">
                       {activeAppointment.patient.full_name_ar}
@@ -1202,11 +1750,17 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
 
               {/* Service & Time */}
               <div className="grid grid-cols-2 gap-2">
-                <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl">
+                <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl space-y-1">
                   <span className="text-slate-400 block text-[10px] font-bold uppercase">Doctor & Chair</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-200">
+                  <span className="font-bold text-slate-800 dark:text-slate-200 block">
                     {activeAppointment.doctor?.name}
                   </span>
+                  {activeAppointment.doctor && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <DepartmentBadge department={resolveDoctorDepartment(activeAppointment.doctor)} size="xs" />
+                      <GenderBadge gender={resolvePersonGender(activeAppointment.doctor)} size="xs" compact={true} />
+                    </div>
+                  )}
                   <span className="text-[11px] text-blue-600 dark:text-blue-400 block">
                     {activeAppointment.doctor?.chair_number}
                   </span>
@@ -1446,10 +2000,11 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
                     className="w-full px-3 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
                   >
                     {timeSlots.map(t => {
-                      const isBrk = isSlotInBreak(t, settings);
+                      const rDoc = doctors.find(d => d.id === rescheduleDoctorId);
+                      const blk = getDoctorSlotBlockStatus(rDoc, rescheduleDate, t, settings);
                       return (
-                        <option key={t} value={t} disabled={isBrk}>
-                          {t} {isBrk ? `⚠️ (${settings.break_label || 'Break Time'} - Closed)` : ''}
+                        <option key={t} value={t} disabled={blk.blocked}>
+                          {t} ({formatTime12h(t)}) {blk.blocked ? `🔒 ${blk.shortLabel}` : ''}
                         </option>
                       );
                     })}

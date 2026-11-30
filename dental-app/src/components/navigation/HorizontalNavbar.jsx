@@ -1,21 +1,21 @@
 import React, { useState } from 'react';
-import { useApp } from '../../context/AppContext';
-import { 
-  Calendar, 
-  Users, 
-  Activity, 
-  Stethoscope, 
-  Sparkles, 
-  Settings, 
-  CreditCard, 
-  Wifi, 
-  WifiOff, 
-  RefreshCw, 
-  Sun, 
-  Moon, 
-  UserCheck, 
-  ShieldCheck, 
-  User, 
+import { useApp, computeZoneStyle } from '../../context/AppContext';
+import {
+  LayoutDashboard,
+  Calendar,
+  Users,
+  Activity,
+  Stethoscope,
+  Sparkles,
+  Settings,
+  CreditCard,
+  Wifi,
+  WifiOff,
+  RefreshCw,
+  Sun,
+  Moon,
+  UserCheck,
+  ShieldCheck,
   ChevronDown,
   PlusCircle,
   MapPin,
@@ -23,33 +23,42 @@ import {
   Check,
   Lock,
   Crown,
-  Building,
   KeyRound,
   X,
-  Shield
+  LogOut,
+  GitBranch,
+  Layers,
+  PhoneCall,
+  Wallet,
+  History,
+  Clock
 } from 'lucide-react';
 
 import SyncCenterModal from '../common/SyncCenterModal';
 
-export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointment }) {
-  const { 
-    activeTab, 
-    setActiveTab, 
-    theme, 
-    toggleTheme, 
+export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointment, onResetPatientFile }) {
+  const {
+    activeTab,
+    setActiveTab,
+    theme,
+    toggleTheme,
     currentUser,
     users,
     loginAsUser,
+    logoutUser,
     isSuperAdmin,
+    appVersion,
+    versionReleases,
+    formatDateTime,
     branches,
     activeBranchId,
     activeBranch,
     setActiveBranchId,
-    settings, 
-    cardReaderStatus, 
-    isOnline, 
-    isSyncing, 
-    pendingSyncCount, 
+    settings,
+    cardReaderStatus,
+    isOnline,
+    isSyncing,
+    pendingSyncCount,
     triggerSmartCardRead,
     showToast
   } = useApp();
@@ -59,18 +68,26 @@ export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointmen
   const [showSimMenu, setShowSimMenu] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [isUserLoginModalOpen, setIsUserLoginModalOpen] = useState(false);
+  const [isVersionModalOpen, setIsVersionModalOpen] = useState(false);
   const [userModalFilter, setUserModalFilter] = useState('ALL');
 
   const navItems = [
-    { id: 'appointments', label: 'Doctor Schedule & Calendar', icon: Calendar, badge: 'Live Grid' },
-    { id: 'patients', label: 'Patients & CPR Registry', icon: Users },
-    { id: 'vitals', label: 'Vitals & Clinical X-Rays', icon: Activity },
-    { id: 'doctors', label: 'Doctors & Dental Chairs', icon: Stethoscope },
-    { id: 'services', label: 'Dental Services & Fees', icon: Sparkles },
-    { id: 'branches_users', label: 'Branches & Users', icon: Building2, badge: `${branches.length} Br` },
-    { id: 'settings', label: 'Settings & Localization', icon: Settings },
+    { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
+    { id: 'appointments', label: 'Calendar & Chairs', icon: Calendar, badge: 'Live' },
+    { id: 'patients', label: 'Patients & CPR', icon: Users },
+    { id: 'case_files', label: 'Dental & Ortho Sittings', icon: Layers, badge: 'RCT/Ortho' },
+    { id: 'follow_ups', label: 'Follow-ups & Recall', icon: PhoneCall },
+    { id: 'collections', label: 'Collections & Receipts', icon: Wallet },
+    { id: 'doctors', label: 'Doctors', icon: Stethoscope },
+    { id: 'services', label: 'Services', icon: Sparkles },
+    { id: 'branches_users', label: 'Branches & Staff', icon: Building2, badge: `${branches.length} Br` },
+    { id: 'settings', label: 'Settings', icon: Settings },
+    ...(isSuperAdmin
+      ? [{ id: 'audit_versions', label: 'Audit & Versions', icon: History, badge: `v${appVersion}`, superOnly: true }]
+      : [])
   ];
 
+  // UNTOUCHED SMART CARD HARDWARE SCAN HANDLER
   const handleQuickCardRead = async (isSim = false, preset = 0, cardType = 'standard') => {
     setIsReadingCard(true);
     try {
@@ -81,10 +98,9 @@ export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointmen
       if (!card || (!card.cpr_number && !card.full_name_en)) {
         throw new Error('No data detected on inserted card. Please check card insertion and orientation.');
       }
-      onOpenNewPatient(); // Open registration modal with scanned card filled
+      onOpenNewPatient();
     } catch (err) {
       console.error('Smart card reader quick scan error:', err);
-      // STOP and show card reading error message - DO NOT fallback to simulator
       showToast(err.message || 'Card Reading Error: Unable to read smart card. Please ensure card is inserted properly.', 'error', 7000);
     } finally {
       setIsReadingCard(false);
@@ -101,35 +117,41 @@ export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointmen
         return { label: 'Doctor', icon: Stethoscope, color: 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800' };
       case 'RECEPTIONIST':
       default:
-        return { label: 'Receptionist', icon: UserCheck, color: 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 border-indigo-300 dark:border-indigo-800' };
+        return { label: 'Receptionist', icon: UserCheck, color: 'bg-orange-100 dark:bg-orange-950/60 text-orange-800 dark:text-orange-300 border-orange-300 dark:border-orange-800' };
     }
   };
 
   const currentRoleInfo = getRoleBadgeInfo(currentUser?.role);
   const CurrentRoleIcon = currentRoleInfo.icon;
 
-  const filteredModalUsers = users.filter(u => {
+  const filteredModalUsers = users.filter((u) => {
     if (userModalFilter === 'ALL') return true;
-    if (userModalFilter === 'SUPER_ADMIN') return u.role === 'SUPER_ADMIN';
-    if (userModalFilter === 'BRANCH_ADMIN') return u.role === 'BRANCH_ADMIN';
-    if (userModalFilter === 'DOCTOR') return u.role === 'DOCTOR';
-    if (userModalFilter === 'RECEPTIONIST') return u.role === 'RECEPTIONIST';
+    if (['SUPER_ADMIN', 'BRANCH_ADMIN', 'DOCTOR', 'RECEPTIONIST'].includes(userModalFilter)) {
+      return u.role === userModalFilter;
+    }
     return u.branch_id === userModalFilter;
   });
 
+  const headerStyle = computeZoneStyle(settings, 'header');
+  const menuStyle = computeZoneStyle(settings, 'menu');
+  const menuSolidColor = settings.menu_bg_color || '#1C8DCD';
+  const menuTextColor = settings.menu_text_color || '#FFFFFF';
+
   return (
-    <header className="sticky top-0 z-40 bg-white dark:bg-slate-900 shadow-sm">
-      {/* Top Branding & Quick Actions Bar */}
-      <div className="w-full px-3 sm:px-4">
-        <div className="flex items-center justify-between h-16">
-          
-          {/* Clinic Brand, Logo & Branch Switcher */}
-          <div className="flex items-center gap-3.5">
-            <div className="flex items-center justify-center shrink-0">
-              <img 
-                src={settings.clinic_logo_url || '/logo.png'} 
-                alt={settings.clinic_name || 'Al Rabeesh Dental'}
-                className="h-10 sm:h-11 max-h-12 w-auto max-w-[170px] sm:max-w-[200px] object-contain drop-shadow-2xs"
+    <header className="sticky top-0 z-40 shadow-sm">
+      {/* Upper Branding & Quick Actions Bar (Uses Global Saved Header Bg & Font Color) */}
+      <div
+        className="w-full px-3 sm:px-4 border-b border-black/10 dark:border-white/10 transition-all"
+        style={headerStyle}
+      >
+        <div className="flex items-center justify-between h-16 gap-2">
+          {/* Clinic Brand, Version Pill & Branch Switcher */}
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center justify-center shrink-0 bg-white/95 rounded-lg px-1.5 py-0.5 shadow-2xs">
+              <img
+                src={settings.clinic_logo_url || '/logo.png'}
+                alt={settings.clinic_name || 'Al Rabeeh Dental'}
+                className="h-9 sm:h-10 max-h-11 w-auto max-w-[155px] object-contain"
                 onError={(e) => {
                   if (e.currentTarget.src !== window.location.origin + '/logo.png' && !e.currentTarget.src.endsWith('/logo.png')) {
                     e.currentTarget.src = '/logo.png';
@@ -137,55 +159,73 @@ export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointmen
                 }}
               />
             </div>
-            <div>
+
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span className="font-extrabold text-lg tracking-tight text-slate-900 dark:text-white">
+                <span
+                  className="font-black text-base sm:text-lg tracking-tight truncate"
+                  style={{ color: headerStyle.color }}
+                >
                   AL RABEEH
                 </span>
-                <span className="px-2 py-0.5 text-[10px] font-bold tracking-wider uppercase bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 rounded-full border border-blue-200 dark:border-blue-800">
-                  Dental Center
+                <span
+                  className="hidden sm:inline-block px-2 py-0.5 text-[10px] font-extrabold tracking-wider uppercase rounded-full border border-current/25"
+                  style={{ color: headerStyle.color }}
+                >
+                  Dental & Ortho
                 </span>
+                <button
+                  type="button"
+                  onClick={() => (isSuperAdmin ? setActiveTab('audit_versions') : setIsVersionModalOpen(true))}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[10px] font-bold transition cursor-pointer shadow-2xs"
+                  style={{ background: menuStyle.background, color: menuTextColor }}
+                  title="View Application Semantic Version Release Timeline"
+                >
+                  <GitBranch className="w-3 h-3" />
+                  <span>v{appVersion}</span>
+                </button>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 hidden lg:block">
-                {settings.clinic_tagline || 'Bahrain & GCC Smart Card Integrated System'}
+              <p
+                className="text-[11px] opacity-80 hidden xl:block truncate"
+                style={{ color: headerStyle.color }}
+              >
+                {settings.clinic_tagline || 'Multi-Sitting Dental & Orthodontics EMRS • Bahrain Smart Card Active'}
               </p>
             </div>
 
-            {/* Branch Switcher Badge & Dropdown (Enabled for Super Admin, Locked Badge for Branch Staff) */}
-            <div className="relative ml-1 sm:ml-2">
+            {/* Branch Switcher Badge & Dropdown */}
+            <div className="relative ml-1">
               {isSuperAdmin ? (
                 <div>
                   <button
                     type="button"
                     onClick={() => setShowBranchMenu(!showBranchMenu)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50/90 hover:bg-blue-100/90 dark:bg-slate-800 dark:hover:bg-slate-750 text-blue-800 dark:text-blue-200 border border-blue-200 dark:border-slate-700 text-xs font-bold transition-all cursor-pointer shadow-2xs group"
-                    title="Super Admin: Click to switch active clinic branch location"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold transition cursor-pointer"
+                    title="Super Admin: Switch active clinic branch"
                   >
-                    <div 
-                      className="w-2.5 h-2.5 rounded-full shadow-xs shrink-0"
-                      style={{ backgroundColor: activeBranch?.color || '#2563EB' }}
+                    <div
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: activeBranch?.color || '#0a2540' }}
                     />
-                    <MapPin className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                    <span className="font-black text-xs uppercase tracking-wide">{activeBranch?.code || 'MNM'}</span>
-                    <span className="hidden md:inline font-semibold text-slate-600 dark:text-slate-300 max-w-[140px] truncate">
-                      • {activeBranch?.name?.replace('Al Rabeesh ', '') || 'Manama'}
+                    <MapPin className="w-3.5 h-3.5 text-orange-600" />
+                    <span className="font-black text-xs uppercase">{activeBranch?.code || 'MNM'}</span>
+                    <span className="hidden lg:inline font-semibold text-slate-600 dark:text-slate-300 max-w-[120px] truncate">
+                      • {activeBranch?.name?.replace('Al Rabeeh ', '').replace('Al Rabeesh ', '')}
                     </span>
-                    <ChevronDown className="w-3 h-3 text-blue-500 group-hover:translate-y-0.5 transition-transform" />
+                    <ChevronDown className="w-3 h-3 text-slate-500" />
                   </button>
 
-                  {/* Branch Selection Dropdown */}
                   {showBranchMenu && (
-                    <div className="absolute left-0 mt-2 w-72 rounded-2xl bg-white dark:bg-slate-800 shadow-2xl border border-slate-200 dark:border-slate-700 py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
+                    <div className="absolute left-0 mt-2 w-72 rounded-2xl bg-white dark:bg-slate-800 shadow-2xl border border-slate-200 dark:border-slate-700 py-2 z-50">
                       <div className="px-3.5 py-1.5 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between">
-                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                          <Building2 className="w-3.5 h-3.5 text-blue-500" />
-                          Super Admin: Select Location
+                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                          <Building2 className="w-3.5 h-3.5 text-orange-500" />
+                          Select Clinic Location
                         </span>
-                        <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-700">
                           {branches.length} Branches
                         </span>
                       </div>
-
                       <div className="p-1 space-y-1 max-h-64 overflow-y-auto">
                         {branches.map((b) => {
                           const isSelected = b.id === activeBranchId;
@@ -197,33 +237,28 @@ export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointmen
                                 setActiveBranchId(b.id);
                                 setShowBranchMenu(false);
                               }}
-                              className={`w-full text-left p-2.5 rounded-xl transition-all flex items-start justify-between gap-2 cursor-pointer ${
+                              className={`w-full text-left p-2.5 rounded-xl transition flex items-start justify-between gap-2 cursor-pointer ${
                                 isSelected
-                                  ? 'bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/80 text-blue-900 dark:text-blue-100'
-                                  : 'hover:bg-slate-50 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-200'
+                                  ? 'bg-orange-50 dark:bg-orange-950/40 border border-orange-300 dark:border-orange-800'
+                                  : 'hover:bg-slate-50 dark:hover:bg-slate-700/50'
                               }`}
                             >
                               <div className="flex items-start gap-2.5">
-                                <div 
-                                  className="w-3 h-3 rounded-full mt-0.5 shrink-0 shadow-xs"
-                                  style={{ backgroundColor: b.color || '#3B82F6' }}
+                                <div
+                                  className="w-3 h-3 rounded-full mt-0.5 shrink-0"
+                                  style={{ backgroundColor: b.color || '#0a2540' }}
                                 />
                                 <div>
                                   <div className="flex items-center gap-1.5">
-                                    <span className="font-extrabold text-xs">{b.name}</span>
-                                    <span className="px-1.5 py-0.2 text-[9px] font-black uppercase rounded bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200">
+                                    <span className="font-extrabold text-xs text-slate-900 dark:text-white">{b.name}</span>
+                                    <span className="px-1.5 py-0.2 text-[9px] font-black uppercase rounded bg-slate-200 dark:bg-slate-700">
                                       {b.code}
                                     </span>
                                   </div>
-                                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[190px] mt-0.5">
-                                    {b.address}
-                                  </p>
+                                  <p className="text-[11px] text-slate-500 truncate max-w-[190px] mt-0.5">{b.address}</p>
                                 </div>
                               </div>
-
-                              {isSelected && (
-                                <Check className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                              )}
+                              {isSelected && <Check className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />}
                             </button>
                           );
                         })}
@@ -232,218 +267,219 @@ export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointmen
                   )}
                 </div>
               ) : (
-                <div 
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold shadow-2xs"
-                  title={`Terminal assigned to ${activeBranch?.name}`}
-                >
-                  <div 
-                    className="w-2.5 h-2.5 rounded-full shadow-xs shrink-0"
-                    style={{ backgroundColor: activeBranch?.color || '#2563EB' }}
-                  />
+                <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold">
                   <Lock className="w-3 h-3 text-slate-400" />
-                  <span className="font-black text-xs uppercase tracking-wide">{activeBranch?.code}</span>
-                  <span className="hidden md:inline font-semibold text-slate-600 dark:text-slate-300 max-w-[140px] truncate">
-                    • {activeBranch?.name?.replace('Al Rabeesh ', '')}
-                  </span>
+                  <span className="font-black text-xs uppercase">{activeBranch?.code}</span>
                 </div>
               )}
             </div>
           </div>
 
-          {/* Quick Action Center: Smart Card Reader + New Appointment + Account Switcher */}
-          <div className="flex items-center gap-2.5 sm:gap-3">
-            
-            {/* Smart Card Reader Quick Action with Dropdown for Simulator */}
+          {/* Right Action Controls: Smart Card (UNTOUCHED), Book Slot, Sync, Theme, Profile & Logout */}
+          <div className="flex items-center gap-2">
+            {/* Smart Card Reader Quick Action */}
             <div className="relative">
-              <div className="inline-flex rounded-xl shadow-sm">
+              <div className="inline-flex rounded-xl shadow-xs">
                 <button
                   type="button"
                   onClick={() => handleQuickCardRead(false)}
                   disabled={isReadingCard}
-                  className={`flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-l-xl border transition-all cursor-pointer ${
+                  className={`flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-l-xl border transition cursor-pointer ${
                     cardReaderStatus === 'CONNECTED'
-                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
-                      : 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                      : 'bg-[#0a2540] hover:bg-[#163a5f] text-white border-[#0a2540]'
                   }`}
                   title="Click to read National CPR Card from USB Reader"
                 >
                   <CreditCard className={`w-4 h-4 ${isReadingCard ? 'animate-spin' : ''}`} />
-                  <span className="hidden md:inline">{isReadingCard ? 'Reading...' : 'Scan Smart Card'}</span>
-                  <span className="md:hidden">CPR</span>
+                  <span className="hidden md:inline">{isReadingCard ? 'Reading...' : 'Scan CPR'}</span>
                   {cardReaderStatus === 'CONNECTED' && (
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                   )}
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowSimMenu(!showSimMenu)}
-                  className="px-2 py-2 text-xs font-semibold rounded-r-xl border-y border-r border-blue-600 bg-blue-700 hover:bg-blue-800 text-white flex items-center justify-center cursor-pointer"
-                  title="Smart Card Simulator Presets"
+                  className="px-2 py-2 text-xs font-semibold rounded-r-xl border-y border-r border-[#0a2540] bg-[#163a5f] hover:bg-[#0a2540] text-white flex items-center justify-center cursor-pointer"
+                  title="Smart Card Options & Simulator Presets"
                 >
                   <ChevronDown className="w-3.5 h-3.5" />
                 </button>
               </div>
 
-              {/* Smart Card Selection & Presets Dropdown */}
               {showSimMenu && (
                 <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white dark:bg-slate-800 shadow-2xl border border-slate-200 dark:border-slate-700 py-2 z-50 text-xs">
-                  <div className="px-3.5 py-1.5 font-extrabold text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between">
+                  <div className="px-3.5 py-1.5 font-extrabold text-[11px] uppercase tracking-wider text-slate-500 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between">
                     <span>Physical Smart Card Intake</span>
-                    <span className="px-1.5 py-0.2 rounded bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-[9px] font-bold">USB Hardware</span>
+                    <span className="px-1.5 py-0.2 rounded bg-blue-100 text-blue-700 text-[9px] font-bold">USB Hardware</span>
                   </div>
-
-                  {/* Option 1: Standard CPR Card */}
                   <button
                     type="button"
                     onClick={() => { setShowSimMenu(false); handleQuickCardRead(false, 0, 'standard'); }}
-                    className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 dark:hover:bg-slate-750 flex items-start gap-2.5 transition cursor-pointer border-b border-slate-100/80 dark:border-slate-700/80"
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 dark:hover:bg-slate-700/60 flex items-start gap-2.5 border-b border-slate-100 dark:border-slate-700 cursor-pointer"
                   >
                     <CreditCard className="w-4 h-4 text-blue-600 mt-0.5 shrink-0" />
                     <div>
                       <span className="font-extrabold text-slate-900 dark:text-white block">Standard CPR Card</span>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">Regular Bahrain National ID (Chip on Front)</span>
+                      <span className="text-[11px] text-slate-500">Regular Bahrain National ID (Chip on Front)</span>
                     </div>
                   </button>
-
-                  {/* Option 2: New Bahrain Card (Chip on Back) */}
                   <button
                     type="button"
                     onClick={() => { setShowSimMenu(false); handleQuickCardRead(false, 0, 'new_bahrain'); }}
-                    className="w-full text-left px-3.5 py-2.5 hover:bg-amber-50/60 dark:hover:bg-amber-950/30 flex items-start gap-2.5 transition cursor-pointer border-b border-slate-100/80 dark:border-slate-700/80"
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-amber-50/60 dark:hover:bg-amber-950/30 flex items-start gap-2.5 border-b border-slate-100 dark:border-slate-700 cursor-pointer"
                   >
                     <Sparkles className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
                     <div>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-extrabold text-slate-900 dark:text-white">New Bahrain Smart Card</span>
-                        <span className="px-1.5 py-0.2 text-[9px] font-bold uppercase rounded bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300">Back Chip</span>
-                      </div>
-                      <span className="text-[11px] text-amber-700 dark:text-amber-300">New Issue Bahrain ID (Chip on Back side)</span>
+                      <span className="font-extrabold text-slate-900 dark:text-white block">New Bahrain Smart Card</span>
+                      <span className="text-[11px] text-amber-700 dark:text-amber-300">New Issue Bahrain ID (Chip on Back)</span>
                     </div>
                   </button>
-
-                  <div className="px-3.5 py-1.5 font-bold text-[10px] uppercase tracking-wider text-slate-400 bg-slate-50/50 dark:bg-slate-850">
+                  <div className="px-3.5 py-1.5 font-bold text-[10px] uppercase tracking-wider text-slate-400">
                     Simulator Fallback Presets
                   </div>
-
-                  <button
-                    type="button"
-                    onClick={() => { setShowSimMenu(false); handleQuickCardRead(true, 0); }}
-                    className="w-full text-left px-3.5 py-2 hover:bg-slate-100 dark:hover:bg-slate-700 flex flex-col gap-0.5 cursor-pointer"
-                  >
-                    <span className="font-bold text-slate-800 dark:text-slate-200">Abdulla Al-Doseri (Bahraini)</span>
-                    <span className="text-[11px] text-slate-500">CPR: 910814992 • Muharraq</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setShowSimMenu(false); handleQuickCardRead(true, 1); }}
-                    className="w-full text-left px-3.5 py-2 hover:bg-slate-100 dark:hover:bg-slate-700 flex flex-col gap-0.5 cursor-pointer"
-                  >
-                    <span className="font-bold text-slate-800 dark:text-slate-200">Maryam Al-Ghatam (Bahraini)</span>
-                    <span className="text-[11px] text-slate-500">CPR: 870422119 • Seef</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setShowSimMenu(false); handleQuickCardRead(true, 2); }}
-                    className="w-full text-left px-3.5 py-2 hover:bg-slate-100 dark:hover:bg-slate-700 flex flex-col gap-0.5 cursor-pointer"
-                  >
-                    <span className="font-bold text-slate-800 dark:text-slate-200">Vikram S. Pillai (Indian)</span>
-                    <span className="text-[11px] text-slate-500">CPR: 940608553 • Adliya</span>
-                  </button>
+                  {[
+                    { name: 'Abdulla Al-Doseri (Bahraini)', sub: 'CPR: 910814992 • Muharraq', idx: 0 },
+                    { name: 'Maryam Al-Ghatam (Bahraini)', sub: 'CPR: 870422119 • Seef', idx: 1 },
+                    { name: 'Vikram S. Pillai (Indian)', sub: 'CPR: 940608553 • Adliya', idx: 2 }
+                  ].map((sim) => (
+                    <button
+                      key={sim.idx}
+                      type="button"
+                      onClick={() => { setShowSimMenu(false); handleQuickCardRead(true, sim.idx); }}
+                      className="w-full text-left px-3.5 py-2 hover:bg-slate-100 dark:hover:bg-slate-700 flex flex-col cursor-pointer"
+                    >
+                      <span className="font-bold text-slate-800 dark:text-slate-200">{sim.name}</span>
+                      <span className="text-[11px] text-slate-500">{sim.sub}</span>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
 
-            {/* Quick Book Appointment Button */}
+            {/* Book Appointment */}
             <button
               onClick={onOpenNewAppointment}
-              className="hidden sm:flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-all cursor-pointer"
+              className="hidden sm:flex items-center gap-1.5 px-3 py-2 text-xs font-extrabold rounded-xl bg-orange-600 hover:bg-orange-500 text-white shadow-xs transition cursor-pointer"
             >
               <PlusCircle className="w-4 h-4" />
-              <span>Book Appointment</span>
+              <span className="hidden lg:inline">Book Slot</span>
             </button>
 
             {/* Offline / Online Sync Badge */}
             <button
               onClick={() => setIsSyncModalOpen(true)}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition cursor-pointer ${
                 isOnline
-                  ? 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-750'
-                  : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-300 dark:border-amber-800 hover:bg-amber-100'
+                  ? 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                  : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-300'
               }`}
-              title="Click to open Live Sync Center & Queue Manager"
+              title="Open Live Sync Center & Queue Inspector"
             >
-              {isOnline ? (
-                <Wifi className="w-3.5 h-3.5 text-emerald-500" />
-              ) : (
-                <WifiOff className="w-3.5 h-3.5 text-amber-500 animate-pulse" />
-              )}
-              <span className="hidden md:inline">{isOnline ? 'Online' : 'Offline'}</span>
+              {isOnline ? <Wifi className="w-3.5 h-3.5 text-emerald-500" /> : <WifiOff className="w-3.5 h-3.5 text-amber-500 animate-pulse" />}
               {pendingSyncCount > 0 && (
-                <span className="px-1.5 py-0.2 text-[10px] font-bold bg-blue-500 text-white rounded-full">
+                <span className="px-1.5 py-0.2 text-[10px] font-bold bg-orange-600 text-white rounded-full">
                   {pendingSyncCount}
                 </span>
               )}
-              <RefreshCw className={`w-3 h-3 text-slate-400 ${isSyncing ? 'animate-spin text-blue-500' : ''}`} />
+              <RefreshCw className={`w-3 h-3 text-slate-400 ${isSyncing ? 'animate-spin text-orange-500' : ''}`} />
             </button>
 
-            {/* Theme Switcher */}
+            {/* Theme Toggle */}
             <button
               onClick={() => toggleTheme()}
-              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-all cursor-pointer"
-              title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
+              className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 cursor-pointer"
+              title="Switch Light / Dark Mode"
             >
-              {theme === 'light' ? (
-                <Moon className="w-4 h-4 text-indigo-600" />
-              ) : (
-                <Sun className="w-4 h-4 text-amber-400" />
-              )}
+              {theme === 'light' ? <Moon className="w-4 h-4 text-[#0a2540]" /> : <Sun className="w-4 h-4 text-amber-400" />}
             </button>
 
-            {/* Staff & Branch Account Profile Button */}
+            {/* Authenticated User Badge */}
             <button
               type="button"
               onClick={() => setIsUserLoginModalOpen(true)}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-750 text-slate-800 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-slate-700 transition cursor-pointer group"
-              title="Click to switch staff account or branch login"
+              className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-800 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-slate-700 cursor-pointer"
+              title="Session Details / Switch Staff Account"
             >
-              <CurrentRoleIcon className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              <div className="flex flex-col text-left leading-none">
-                <span className="truncate max-w-[110px] sm:max-w-[130px] font-extrabold text-[11px]">
-                  {currentUser?.full_name?.split(' ')[0] || 'User'}
+              <CurrentRoleIcon className="w-3.5 h-3.5 text-orange-600" />
+              <div className="hidden md:flex flex-col text-left leading-none">
+                <span className="truncate max-w-[110px] font-extrabold text-[11px]">
+                  {currentUser?.full_name?.split(' ')[0] || 'Staff'}
                 </span>
-                <span className="text-[9px] text-slate-500 dark:text-slate-400 font-semibold mt-0.5">
+                <span className="text-[9px] text-slate-500 font-semibold mt-0.5">
                   {currentRoleInfo.label}
                 </span>
               </div>
-              <ChevronDown className="w-3 h-3 text-slate-400 group-hover:translate-y-0.5 transition-transform" />
+              <ChevronDown className="w-3 h-3 text-slate-400" />
             </button>
 
+            {/* Sign Out Button */}
+            <button
+              type="button"
+              onClick={logoutUser}
+              className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900 transition cursor-pointer"
+              title="Sign Out & Lock Workstation"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Primary Horizontal Navigation Menu Bar with Differentiated Background */}
-      <div className="w-full bg-slate-100 dark:bg-slate-950 border-t border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 py-2 shadow-inner">
-        <nav className="flex items-center space-x-2 overflow-x-auto no-scrollbar">
+      {/* Primary Navigation Menu Bar (Uses Global Saved Solid/Gradient Menu Bg & Font Color Across All Locations) */}
+      <div
+        className="w-full border-b border-black/15 px-3 sm:px-4 py-1.5 shadow-xs transition-all"
+        style={menuStyle}
+      >
+        <nav
+          onWheel={(e) => {
+            const el = e.currentTarget;
+            if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              el.scrollLeft += e.deltaY;
+            }
+          }}
+          className="flex items-center space-x-1.5 overflow-x-auto pb-1 scroll-smooth"
+        >
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
               <button
                 key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                className={`flex items-center gap-2.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-extrabold whitespace-nowrap transition-all duration-200 cursor-pointer ${
+                onClick={(e) => {
+                  if (item.id === 'patients' && onResetPatientFile) {
+                    onResetPatientFile();
+                  }
+                  setActiveTab(item.id);
+                  e.currentTarget.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+                }}
+                style={
                   isActive
-                    ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/25 border border-blue-500'
-                    : 'text-slate-700 dark:text-slate-300 bg-white/70 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800/80 hover:bg-white dark:hover:bg-slate-850 hover:text-blue-600 dark:hover:text-blue-400 hover:border-slate-300 dark:hover:border-slate-700 shadow-2xs'
+                    ? { backgroundColor: menuTextColor, color: menuSolidColor }
+                    : { color: menuTextColor }
+                }
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap transition cursor-pointer ${
+                  isActive
+                    ? 'shadow-md'
+                    : item.superOnly
+                      ? 'bg-amber-400/25 border border-amber-200/60 hover:bg-amber-400/35'
+                      : 'hover:bg-white/20'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${isActive ? 'text-white' : 'text-slate-500 dark:text-slate-400'}`} />
+                <Icon
+                  className="w-3.5 h-3.5"
+                  style={{ color: isActive ? menuSolidColor : menuTextColor }}
+                />
                 <span>{item.label}</span>
                 {item.badge && (
-                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-black uppercase tracking-wider ${
-                    isActive ? 'bg-blue-500 text-white' : 'bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300'
-                  }`}>
+                  <span
+                    style={
+                      isActive
+                        ? { backgroundColor: menuSolidColor, color: menuTextColor }
+                        : { backgroundColor: 'rgba(255,255,255,0.22)', color: menuTextColor }
+                    }
+                    className="text-[9px] px-1.5 py-0.5 rounded-full font-black uppercase"
+                  >
                     {item.badge}
                   </span>
                 )}
@@ -453,162 +489,165 @@ export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointmen
         </nav>
       </div>
 
-      {/* STAFF & BRANCH ACCOUNT SWITCHER MODAL */}
+      {/* SESSION & STAFF SWITCHER MODAL */}
       {isUserLoginModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
           <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 max-h-[90vh] overflow-y-auto">
-            
-            {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                <div className="w-10 h-10 rounded-xl bg-orange-100 dark:bg-orange-950/50 text-orange-600 flex items-center justify-center">
                   <KeyRound className="w-5 h-5" />
                 </div>
                 <div>
                   <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
-                    Staff & Branch Account Login Switcher
+                    Active Staff Session & Role Switcher
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Switch active staff persona, branch permissions, and role access in 1 click
+                  <p className="text-xs text-slate-500">
+                    Signed in as <strong>{currentUser?.full_name}</strong> (@{currentUser?.username}) • Every switch is Audit Logged
                   </p>
                 </div>
               </div>
-
-              <button
-                type="button"
-                onClick={() => setIsUserLoginModalOpen(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer"
-              >
+              <button type="button" onClick={() => setIsUserLoginModalOpen(false)} className="p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Filter Tabs */}
-            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-bold">
-              <button
-                type="button"
-                onClick={() => setUserModalFilter('ALL')}
-                className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                  userModalFilter === 'ALL' ? 'bg-white dark:bg-blue-600 text-blue-600 dark:text-white shadow-2xs' : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                All Staff ({users.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setUserModalFilter('SUPER_ADMIN')}
-                className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                  userModalFilter === 'SUPER_ADMIN' ? 'bg-white dark:bg-blue-600 text-blue-600 dark:text-white shadow-2xs' : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                👑 Super Admin
-              </button>
-              <button
-                type="button"
-                onClick={() => setUserModalFilter('BRANCH_ADMIN')}
-                className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                  userModalFilter === 'BRANCH_ADMIN' ? 'bg-white dark:bg-blue-600 text-blue-600 dark:text-white shadow-2xs' : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                🏢 Branch Admins
-              </button>
-              <button
-                type="button"
-                onClick={() => setUserModalFilter('RECEPTIONIST')}
-                className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                  userModalFilter === 'RECEPTIONIST' ? 'bg-white dark:bg-blue-600 text-blue-600 dark:text-white shadow-2xs' : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                📋 Receptionists
-              </button>
-              <button
-                type="button"
-                onClick={() => setUserModalFilter('DOCTOR')}
-                className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                  userModalFilter === 'DOCTOR' ? 'bg-white dark:bg-blue-600 text-blue-600 dark:text-white shadow-2xs' : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                🩺 Doctors
-              </button>
-            </div>
+            {isSuperAdmin ? (
+              <>
+                <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-bold">
+                  {[
+                    { id: 'ALL', label: `All Staff (${users.length})` },
+                    { id: 'SUPER_ADMIN', label: '👑 Super Admin' },
+                    { id: 'BRANCH_ADMIN', label: '🏢 Branch Admins' },
+                    { id: 'DOCTOR', label: '🩺 Doctors' },
+                    { id: 'RECEPTIONIST', label: '📋 Receptionists' }
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setUserModalFilter(f.id)}
+                      className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                        userModalFilter === f.id ? 'bg-[#0a2540] text-white' : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
 
-            {/* Users Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-96 overflow-y-auto pt-1">
-              {filteredModalUsers.map((u) => {
-                const isSelected = u.id === currentUser?.id;
-                const userBranch = branches.find(b => b.id === u.branch_id);
-                const roleBadge = getRoleBadgeInfo(u.role);
-                const RoleIcon = roleBadge.icon;
-
-                return (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => {
-                      loginAsUser(u.id);
-                      setIsUserLoginModalOpen(false);
-                    }}
-                    className={`text-left p-3 rounded-2xl border transition-all flex items-start justify-between gap-2 cursor-pointer ${
-                      isSelected
-                        ? 'bg-blue-50 dark:bg-blue-950/70 border-blue-500 shadow-xs ring-2 ring-blue-500/20'
-                        : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 hover:border-blue-400 dark:hover:border-blue-500 hover:bg-slate-100'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 flex items-center justify-center shrink-0 shadow-2xs">
-                        <RoleIcon className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-extrabold text-xs text-slate-900 dark:text-white truncate">
-                            {u.full_name}
-                          </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-80 overflow-y-auto">
+                  {filteredModalUsers.map((u) => {
+                    const isSelected = u.id === currentUser?.id;
+                    const roleBadge = getRoleBadgeInfo(u.role);
+                    const RoleIcon = roleBadge.icon;
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => {
+                          loginAsUser(u.id);
+                          setIsUserLoginModalOpen(false);
+                        }}
+                        className={`text-left p-3 rounded-2xl border transition flex items-start justify-between gap-2 cursor-pointer ${
+                          isSelected
+                            ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-500'
+                            : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 hover:border-orange-400'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <div className="w-9 h-9 rounded-xl bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 flex items-center justify-center shrink-0">
+                            <RoleIcon className="w-4 h-4 text-orange-600" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-extrabold text-xs text-slate-900 dark:text-white truncate">{u.full_name}</div>
+                            <span className="text-[10px] text-slate-500 font-mono block">@{u.username}</span>
+                            <span className={`inline-block mt-1 px-2 py-0.5 text-[9px] font-bold rounded border ${roleBadge.color}`}>
+                              {roleBadge.label}
+                            </span>
+                          </div>
                         </div>
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono block mt-0.5">
-                          @{u.username}
-                        </span>
-                        
-                        <div className="flex items-center gap-1.5 mt-1.5">
-                          <span className={`px-2 py-0.5 text-[9px] font-bold rounded-md border ${roleBadge.color}`}>
-                            {roleBadge.label}
+                        {isSelected && (
+                          <span className="px-2 py-0.5 bg-orange-600 text-white text-[9px] font-black uppercase rounded-full shrink-0">
+                            Active
                           </span>
-                          <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1">
-                            <span 
-                              className="w-1.5 h-1.5 rounded-full" 
-                              style={{ backgroundColor: userBranch?.color || '#F59E0B' }}
-                            />
-                            {userBranch ? userBranch.name.replace('Al Rabeesh ', '') : 'All Branches (HQ)'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-2">
+                <div><strong>Staff Name:</strong> {currentUser?.full_name}</div>
+                <div><strong>Username:</strong> @{currentUser?.username}</div>
+                <div><strong>Role:</strong> {currentRoleInfo.label}</div>
+                <div><strong>Assigned Branch:</strong> {activeBranch?.name}</div>
+                <p className="text-slate-500 pt-1">
+                  To sign in as another staff member or Super Admin, click <strong>Sign Out & Return to Login Screen</strong> below.
+                </p>
+              </div>
+            )}
 
-                    {isSelected && (
-                      <span className="px-2 py-0.5 bg-blue-600 text-white text-[9px] font-black uppercase rounded-full shadow-2xs shrink-0">
-                        Active
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="p-3 bg-blue-50 dark:bg-blue-950/30 rounded-2xl border border-blue-200 dark:border-blue-900 text-xs text-blue-900 dark:text-blue-200 flex items-center justify-between">
-              <span className="font-semibold text-[11px]">
-                💡 Tip: Super Admin can manage all branches; Branch Admins and Receptionists are assigned to their designated location.
-              </span>
+            <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => {
                   setIsUserLoginModalOpen(false);
-                  setActiveTab('settings');
+                  logoutUser();
                 }}
-                className="font-bold underline text-[11px] text-blue-700 dark:text-blue-300 hover:text-blue-900 cursor-pointer shrink-0 ml-2"
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
               >
-                Manage Staff
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out & Return to Login Screen</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsUserLoginModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Close
               </button>
             </div>
+          </div>
+        </div>
+      )}
 
+      {/* READ-ONLY VERSION TIMELINE MODAL FOR NON-SUPERADMIN STAFF */}
+      {isVersionModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[85vh] overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h3 className="font-extrabold text-base text-slate-900 dark:text-white flex items-center gap-2">
+                  <GitBranch className="w-4 h-4 text-orange-500" />
+                  Application Version Release Timeline (Active: v{appVersion})
+                </h3>
+                <p className="text-xs text-slate-500">Semantic Versioning: Major . Minor . Bug Fix</p>
+              </div>
+              <button onClick={() => setIsVersionModalOpen(false)} className="cursor-pointer"><X className="w-5 h-5 text-slate-400" /></button>
+            </div>
+
+            <div className="space-y-3">
+              {versionReleases.map((rel) => (
+                <div key={rel.id} className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2.5 py-0.5 rounded-lg bg-[#0a2540] text-white font-mono text-xs font-black">
+                      v{rel.version} ({rel.release_type})
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-500 flex items-center gap-1">
+                      <Clock className="w-3 h-3 text-orange-500" />
+                      {formatDateTime(rel.released_at)}
+                    </span>
+                  </div>
+                  <div className="font-bold text-sm text-slate-900 dark:text-white mt-1.5">{rel.title}</div>
+                  <ul className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
+                    {(rel.changes || []).map((c, i) => (
+                      <li key={i}>• [{c.type}] {c.text}</li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}
