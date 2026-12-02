@@ -1,6 +1,6 @@
 import Dexie from 'dexie';
 
-export const CURRENT_APP_VERSION = '1.7.0';
+export const CURRENT_APP_VERSION = '1.14.0';
 
 // Derive a clean corporate Doctor username (e.g. "Dr. Salman Al-Khalifa" -> "dr_salman")
 export function deriveDoctorUsername(fullName = '') {
@@ -466,6 +466,223 @@ AUDITED_TABLES.forEach((tableName) => {
 // ============================================================================
 
 export const INITIAL_VERSION_RELEASES = [
+  {
+    id: 'rel-1.14.0',
+    version: '1.14.0',
+    major: 1,
+    minor: 14,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Follow-Ups Date-Between (Today Default), Caller Assignment/Reassignment, Doctor Today Schedule & Global Patient Search',
+    released_at: '2026-12-02T05:34:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Follow-ups & Recall Command Center',
+      'Doctor Login Workspace (Overview, Calendar & Case Files)',
+      'Global Patient Search & 360° History Lookup'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Upgraded Follow-ups & Recall with Date-Between search (defaulting to Today\'s Calls), independent Dental & Ortho filters, strict Priority + Date + Time sorting, Caller ownership scopes ("My Assigned & Appts Taken", "Others", "Unassigned", "All Callers"), and Single/Bulk Customer-to-Caller Assign & Reassign controls with full Audit Logging.' },
+      { type: 'MINOR', text: 'Added Doctor Login defaults across Overview Dashboard, Multi-Doctor Calendar, and Case Files so Doctors immediately see Today\'s Chair & Sitting Schedules and their Assigned Patient Cases by default, with toggles to view Others/All.' },
+      { type: 'MINOR', text: 'Added Global "Search Any Patient" (Top Bar button + Ctrl+K shortcut) accessible to ALL users, showing 360° Patient History (Case Files, Treatment Plans, Appointments, Receipts, Follow-Ups, Vitals & X-Rays) while preserving all 24h edit windows, Admin unlocks, and audit tracking.' }
+    ]
+  },
+  {
+    id: 'rel-1.13.4',
+    version: '1.13.4',
+    major: 1,
+    minor: 13,
+    patch: 4,
+    release_type: 'PATCH',
+    title: 'Global Top-Bar Book Slot & Scan CPR Navigation Fix Across All Screens',
+    released_at: '2026-12-02T04:49:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Top Clinical Navigation Bar',
+      'Multi-Doctor Calendar & Chairs'
+    ],
+    changes: [
+      { type: 'BUG_FIX', text: 'Fixed the top-bar "+ Book Slot" button so clicking it from any screen automatically navigates to Calendar & Chairs and opens the Book Chair Slot modal immediately (instead of only opening when already on Calendar & Chairs).' },
+      { type: 'BUG_FIX', text: 'Applied the same cross-screen navigation fix to top-bar Smart CPR intake so scanning a card from any module opens the Patient Registration modal inside Patients & CPR.' }
+    ]
+  },
+  {
+    id: 'rel-1.13.3',
+    version: '1.13.3',
+    major: 1,
+    minor: 13,
+    patch: 3,
+    release_type: 'PATCH',
+    title: 'Click Patient Name to Open Patient File & Back-to-Origin Navigation',
+    released_at: '2026-11-30T20:38:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Follow-ups & Recall',
+      'Patient File Workspace',
+      'Dental & Orthodontic Case Files'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Patient names in the Follow-ups table, Priority Call Queue cards, Unscheduled Plans Pool and Call Timeline are now clickable and open the Patient File directly.' },
+      { type: 'MINOR', text: 'Patient File shows a "Back to Follow-ups & Recall" (or "Back to Case Files") button that returns to the exact screen it was opened from.' }
+    ]
+  },
+  {
+    id: 'rel-1.13.2',
+    version: '1.13.2',
+    major: 1,
+    minor: 13,
+    patch: 2,
+    release_type: 'PATCH',
+    title: 'Wider Create Patient Follow-Up Reminder & Log Recall Outcome Popups',
+    released_at: '2026-11-30T20:07:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Follow-ups & Recall Modals'
+    ],
+    changes: [
+      { type: 'BUG_FIX', text: 'Expanded the Create Patient Follow-Up Reminder popup from max-w-xl to max-w-4xl (and Log Patient Recall Outcome popup to max-w-3xl) and constrained the Quick Presets selector width so "Priority Reason for Calling *" never wraps or compresses horizontally.' }
+    ]
+  },
+  {
+    id: 'rel-1.13.1',
+    version: '1.13.1',
+    major: 1,
+    minor: 13,
+    patch: 1,
+    release_type: 'PATCH',
+    title: 'Sequential Sitting Completion Enforcement & Chronological Between-Date Sitting Insertion',
+    released_at: '2026-11-30T20:01:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Dental & Orthodontic Case Files (Multi-Sitting Engine)',
+      'Treatment Plan Schedule & Follow-Ups Sync'
+    ],
+    changes: [
+      { type: 'BUG_FIX', text: 'Blocked completing or confirming any sitting while any earlier sequential or previous-dated sitting in the same Treatment Plan is still unfinished (PENDING, SCHEDULED, IN_PROGRESS, or MISSED), across both the Sitting Update Modal and Collect & Bill Sitting Modal.' },
+      { type: 'BUG_FIX', text: 'Implemented automatic chronological sitting re-sequencing (orderPlanSittingsChronologically & resequencePlanSittingsAndSync) so scheduling or inserting a sitting between existing dates places it between those dates (e.g. 30/11/2026 between 28/11/2026 and 05/12/2026 becomes Sitting #4, shifting 05/12/2026 to Sitting #5) instead of appending after the last sitting.' },
+      { type: 'MINOR', text: 'Upgraded "+ Insert Sitting" with a dedicated Chronological Sitting Insertion Modal showing live position preview, plus "Next Eligible to Complete" / "Complete Sitting #X First" indicators on every sitting row.' }
+    ]
+  },
+  {
+    id: 'rel-1.13.0',
+    version: '1.13.0',
+    major: 1,
+    minor: 13,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Master Treatment Plans & Pricing Catalog, Add/Edit/Disable Plans, Per-Sitting Due Dates & Unscheduled Plans Pool',
+    released_at: '2026-11-30T19:40:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Plans & Services Master Catalog',
+      'Dental & Orthodontic Case Files',
+      'Follow-ups & Recall Command Center',
+      'Clinical Overview Dashboard'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Upgraded "Plans & Services" Master Catalog with full Add, Edit, and Enable/Disable management for Treatment Plans (Total Price in BHD, Number of Sittings 1–36, Default Interval Days, and Stage Titles) as well as Single Services.' },
+      { type: 'MINOR', text: 'Added Edit Plan, Enable/Disable Plan, and Per-Sitting Due Date assignment (Auto-Fill Interval or Leave Unscheduled) in Case Manager, automatically syncing all scheduled sitting due dates and full Plan Schedule Overview to Caller Follow-Ups.' },
+      { type: 'MINOR', text: 'Added actionable "Unscheduled Treatment Plans — Action Required" lists for Doctors & Admins in Case Manager/Dashboard plus a dedicated Receptionist "Unscheduled Plans Pool" KPI & Action Queue in Follow-Ups & Recall showing all plans lying without a schedule.' }
+    ]
+  },
+  {
+    id: 'rel-1.12.0',
+    version: '1.12.0',
+    major: 1,
+    minor: 12,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Wide Case File Modal, Light-Theme 4-Card Auto-Moving Priority Queue & Priority Calling Reasons',
+    released_at: '2026-11-30T12:28:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Dental & Orthodontic Case Files Modal',
+      'Follow-ups & Recall Priority Queue',
+      'Searchable Patient Selector'
+    ],
+    changes: [
+      { type: 'BUG_FIX', text: 'Widened the Open New Dental / Orthodontic Case File modal (max-w-5xl) and fixed SearchablePatientSelect min-width overflow so Patient, Specialty Department, and Attending Doctor fields never overlap or truncate.' },
+      { type: 'MINOR', text: 'Converted the Receptionist Priority Call Queue to a clean Light Theme displaying up to 4 cards at a time (with batch pagination), automatically moving logged/rescheduled/booked calls out of the active queue so the next call slides in, and automatically returning callbacks to #1 when their scheduled time arrives.' },
+      { type: 'MINOR', text: 'Added Priority Level (High / Normal / Low) and explicit "Reason for Priority for Calling" (auto-computed + editable presets/text) across Priority Cards, Follow-Up Table rows, Call Timeline, and Log/Create Recall modals.' }
+    ]
+  },
+  {
+    id: 'rel-1.11.0',
+    version: '1.11.0',
+    major: 1,
+    minor: 11,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Receptionist Call Command Dashboard, Live Missed/Priority Queue, Status Breakdown & Call Timeline Modal',
+    released_at: '2026-11-30T12:10:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Follow-ups & Recall Command Center'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Added top-of-page Receptionist Call Command KPIs: Calls Made Today, Follow-Up Calls Today, Missed / Time-Over Calls (split by Time-Over Today vs Previous Days), and Booked & Confirmed.' },
+      { type: 'MINOR', text: 'Added interactive Status Breakdown filter pills across all outcomes (Not Called, No Answer 1, No Answer 2, Busy Line, Call Later, WhatsApp Sent, Confirmed Coming, Booked) plus a live "Who to Call Next" Priority Queue ranked by urgency so zero calls are missed.' },
+      { type: 'MINOR', text: 'Added a dedicated "Timeline" button on every follow-up row opening a full chronological Call Timeline Modal with every call attempt, outcome, receptionist note, and scheduled callback.' }
+    ]
+  },
+  {
+    id: 'rel-1.10.0',
+    version: '1.10.0',
+    major: 1,
+    minor: 10,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Next Call Date, Time to Call & Callback History in Follow-Ups & Recall Queue',
+    released_at: '2026-11-30T11:57:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Follow-ups & Recall Queue',
+      'Single-Patient Clinical Sidebar'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Added Next Date of Call and Time to Call inputs (with 12-hour formatted display and +30 Mins, +1 Hour, +2 Hours, Tomorrow 10 AM/5 PM, and +3 Days quick callback presets) in both the Log Patient Recall Outcome modal and Create Follow-Up Reminder modal.' },
+      { type: 'MINOR', text: 'Added per-follow-up Call Attempt History tracking, chronological sorting by Next Call Date & Time, overdue-time highlighting, and live Recall Call Time display inside the Single-Patient Left Sidebar.' }
+    ]
+  },
+  {
+    id: 'rel-1.9.0',
+    version: '1.9.0',
+    major: 1,
+    minor: 9,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Focused Single-Patient Clinical Left Sidebar (Next Appointment, Visit Timeline, Payments & Recent Attachments)',
+    released_at: '2026-11-30T10:56:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Dental & Orthodontic Case Files',
+      'Patient File Workspace (Patients & CPR)',
+      'Single-Patient Clinical Sidebar'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Separated the All Case Files Directory from the focused Single-Patient Case File workspace so other patients\' files are never displayed on the left side when viewing a particular patient.' },
+      { type: 'MINOR', text: 'Added a dedicated Single-Patient Left Sidebar displaying: (1) Next Appointment Date, (2) Last Visit Timeline, (3) Payment History with financial summary, and (4) Just-Added Attachment Details right below with instant preview.' }
+    ]
+  },
+  {
+    id: 'rel-1.8.0',
+    version: '1.8.0',
+    major: 1,
+    minor: 8,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Patient Portrait & Live Clinical / X-Ray Images Filmstrip Inside Patient Dental Chart',
+    released_at: '2026-11-30T10:36:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Full Patient Dental Chart (Original + 3D)',
+      'Dental & Orthodontic Case Files'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Added Patient Portrait avatars across Case File sidebar cards, the Case File Header Banner, and the Full Patient Dental Chart header.' },
+      { type: 'MINOR', text: 'Added an interactive Patient Portrait, Intraoral Photos & X-Ray Images reference filmstrip and full-screen clinical lightbox viewer (Zoom, Rotate 90°, X-Ray Negative Invert, Previous/Next navigation, and 1-click Upload) directly inside the Dental Chart.' }
+    ]
+  },
   {
     id: 'rel-1.7.0',
     version: '1.7.0',

@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   RotateCcw,
+  RotateCw,
   ZoomIn,
   ZoomOut,
   Lock,
@@ -10,9 +11,16 @@ import {
   CheckCircle2,
   Layers,
   Eye,
+  EyeOff,
   Sparkles,
   ShieldCheck,
-  AlertCircle
+  AlertCircle,
+  Image as ImageIcon,
+  Upload,
+  Contrast,
+  ChevronLeft,
+  ChevronRight,
+  X
 } from 'lucide-react';
 
 // Adult Permanent FDI Quadrants
@@ -854,6 +862,8 @@ export default function Dental3DOdontogramChart({
   activeCase,
   currentUser,
   isAdminUser = false,
+  patientAttachments = [],
+  onTriggerUploadImage = null,
   onSavePatientChart,
   onToggleAdminChartUnlock,
   showPromptPopup
@@ -862,6 +872,63 @@ export default function Dental3DOdontogramChart({
   const [dentition, setDentition] = useState('ADULT'); // 'ADULT' | 'PRIMARY'
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [selectedTeeth, setSelectedTeeth] = useState(['46']);
+  const [showPatientImagesStrip, setShowPatientImagesStrip] = useState(true);
+
+  // Interactive Lightbox State for Patient Portrait & Clinical / X-Ray Images
+  const [activeImageIndex, setActiveImageIndex] = useState(null);
+  const [imgZoom, setImgZoom] = useState(1);
+  const [imgRotation, setImgRotation] = useState(0);
+  const [imgInverted, setImgInverted] = useState(false);
+
+  const defaultAvatarUrl = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=240&auto=format&fit=crop&q=80';
+
+  // Combine Patient Portrait Photo + All Image Attachments (Intraoral Photos, Facial Photos, OPG/IOPA/CBCT X-Rays)
+  const patientGalleryImages = useMemo(() => {
+    const items = [];
+    if (patient) {
+      items.push({
+        id: `portrait-${patient.id}`,
+        title: `${patient.full_name_en || 'Patient'} — Profile Photo`,
+        category: 'PATIENT PHOTO',
+        src: patient.photo_base64 || defaultAvatarUrl,
+        dateLabel: patient.file_number ? `File: ${patient.file_number}` : 'Registered Portrait',
+        notes: patient.cpr_number ? `CPR: ${patient.cpr_number}` : '',
+        isPortrait: true
+      });
+    }
+
+    (patientAttachments || []).forEach((att) => {
+      const mime = String(att.mime_type || '').toLowerCase();
+      const fname = String(att.original_name || att.file_name || '').toLowerCase();
+      const isImg =
+        Boolean(att.file_data_base64) &&
+        (mime.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp|bmp|svg)$/i.test(fname));
+      if (isImg) {
+        items.push({
+          id: att.id,
+          title: att.file_name || att.original_name || 'Clinical Image',
+          category: att.category || 'CLINICAL IMAGE',
+          src: att.file_data_base64,
+          dateLabel: att.created_at ? new Date(att.created_at).toLocaleDateString() : '',
+          notes: att.notes || (att.case_number ? `Case: ${att.case_number}` : ''),
+          isPortrait: false
+        });
+      }
+    });
+
+    return items;
+  }, [patient, patientAttachments]);
+
+  const openImageViewer = (idx) => {
+    setActiveImageIndex(idx);
+    setImgZoom(1);
+    setImgRotation(0);
+    setImgInverted(false);
+  };
+
+  const closeImageViewer = () => {
+    setActiveImageIndex(null);
+  };
 
   // Procedure Marking Form State
   const [procId, setProcId] = useState('RCT');
@@ -1017,31 +1084,64 @@ export default function Dental3DOdontogramChart({
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-4">
-      {/* Header & View Mode Switcher */}
+      {/* Header & View Mode Switcher (With Patient Portrait & Images Toggle) */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-lg bg-[#1C8DCD] text-white text-[10px] font-black uppercase tracking-wider">
-              Full Patient Odontogram
+        <div className="flex items-start sm:items-center gap-3.5">
+          {/* Clickable Patient Portrait Thumbnail right inside the Dental Chart */}
+          <div
+            onClick={() => patientGalleryImages.length > 0 && openImageViewer(0)}
+            className="relative group cursor-pointer shrink-0"
+            title="Click to enlarge Patient Photo & Clinical Images"
+          >
+            <img
+              src={patient?.photo_base64 || defaultAvatarUrl}
+              alt={patient?.full_name_en || 'Patient'}
+              className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover border-2 border-[#1C8DCD]/40 shadow-sm group-hover:scale-105 transition-transform"
+            />
+            <span className="absolute -bottom-1 -right-1 px-1.5 py-0.5 rounded-md bg-[#1C8DCD] text-white text-[9px] font-black shadow-2xs flex items-center gap-0.5">
+              <ZoomIn className="w-2.5 h-2.5" />
             </span>
-            <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white">
-              Original Anatomical & Interactive 3D Dental Chart — {patient?.full_name_en || 'Patient'}
-            </h3>
-            <span className="px-2 py-0.5 rounded-full bg-orange-100 dark:bg-orange-950/70 text-orange-800 dark:text-orange-200 text-[10px] font-extrabold">
-              {chartEntries.length} Marked Procedure{chartEntries.length === 1 ? '' : 's'}
-            </span>
-            {chartAdminUnlocked && (
-              <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-black flex items-center gap-1">
-                <Unlock className="w-3 h-3" /> Admin Unlocked for Doctor
-              </span>
-            )}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Click any tooth on the Original Anatomical Chart or 3D Jaw to mark Root Canal, Crown, Implant, Caries, Filling, or Ortho with exact tooth surfaces/areas. Completed or &gt;24h entries auto-lock.
-          </p>
+
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-lg bg-[#1C8DCD] text-white text-[10px] font-black uppercase tracking-wider">
+                Full Patient Odontogram
+              </span>
+              <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white">
+                Original Anatomical & Interactive 3D Dental Chart — {patient?.full_name_en || 'Patient'}
+              </h3>
+              <span className="px-2 py-0.5 rounded-full bg-orange-100 dark:bg-orange-950/70 text-orange-800 dark:text-orange-200 text-[10px] font-extrabold">
+                {chartEntries.length} Marked Procedure{chartEntries.length === 1 ? '' : 's'}
+              </span>
+              {chartAdminUnlocked && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-black flex items-center gap-1">
+                  <Unlock className="w-3 h-3" /> Admin Unlocked for Doctor
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Click any tooth on the Original Anatomical Chart or 3D Jaw to mark Root Canal, Crown, Implant, Caries, Filling, or Ortho with exact tooth surfaces/areas. Completed or &gt;24h entries auto-lock.
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Show / Hide Patient Images Strip Button */}
+          <button
+            type="button"
+            onClick={() => setShowPatientImagesStrip((prev) => !prev)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border transition cursor-pointer ${
+              showPatientImagesStrip
+                ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+            }`}
+            title="Show or hide Patient Profile, Intraoral Photos & X-Ray Images while charting"
+          >
+            {showPatientImagesStrip ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            <span>Patient Images ({patientGalleryImages.length})</span>
+          </button>
+
           {/* View Mode Selector */}
           <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
             <button
@@ -1104,6 +1204,87 @@ export default function Dental3DOdontogramChart({
           )}
         </div>
       </div>
+
+      {/* PATIENT IMAGES & CLINICAL X-RAYS REFERENCE STRIP INSIDE DENTAL CHART */}
+      {showPatientImagesStrip && (
+        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-slate-50 via-sky-50/40 to-indigo-50/40 dark:from-slate-800/70 dark:via-slate-800/60 dark:to-indigo-950/20 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ImageIcon className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                Patient Portrait, Intraoral Photos & X-Ray Images ({patientGalleryImages.length})
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:inline">
+                • Click any image to inspect with Zoom, Rotate & X-Ray Invert while charting
+              </span>
+            </div>
+
+            {onTriggerUploadImage && (
+              <button
+                type="button"
+                onClick={onTriggerUploadImage}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-extrabold shadow-2xs transition cursor-pointer"
+              >
+                <Upload className="w-3 h-3" />
+                <span>+ Upload Patient Image / X-Ray</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-stretch gap-3 overflow-x-auto pb-1 settings-x-scroller">
+            {patientGalleryImages.map((imgItem, idx) => (
+              <div
+                key={imgItem.id}
+                onClick={() => openImageViewer(idx)}
+                className="w-40 shrink-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 dark:hover:border-indigo-500 p-2 shadow-2xs hover:shadow-md transition cursor-pointer group flex flex-col justify-between"
+              >
+                <div className="relative h-24 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800">
+                  <img
+                    src={imgItem.src}
+                    alt={imgItem.title}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                  />
+                  <span
+                    className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[8px] font-black uppercase text-white backdrop-blur-xs ${
+                      imgItem.isPortrait ? 'bg-[#1C8DCD]/90' : 'bg-slate-900/80'
+                    }`}
+                  >
+                    {imgItem.category}
+                  </span>
+                  <span className="opacity-0 group-hover:opacity-100 absolute inset-0 bg-slate-900/35 flex items-center justify-center transition">
+                    <span className="px-2 py-1 rounded-lg bg-white/95 text-slate-900 text-[10px] font-extrabold flex items-center gap-1 shadow-sm">
+                      <ZoomIn className="w-3 h-3 text-indigo-600" />
+                      View
+                    </span>
+                  </span>
+                </div>
+
+                <div className="mt-1.5 min-w-0">
+                  <p className="text-[11px] font-bold text-slate-800 dark:text-slate-200 truncate">
+                    {imgItem.title}
+                  </p>
+                  <p className="text-[10px] text-slate-400 truncate">
+                    {imgItem.dateLabel || imgItem.notes || 'Click to enlarge'}
+                  </p>
+                </div>
+              </div>
+            ))}
+
+            {onTriggerUploadImage && (
+              <button
+                type="button"
+                onClick={onTriggerUploadImage}
+                className="w-36 shrink-0 rounded-xl border-2 border-dashed border-indigo-300 dark:border-indigo-800 hover:border-indigo-500 bg-white/60 dark:bg-slate-900/50 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 p-3 flex flex-col items-center justify-center gap-1.5 text-indigo-600 dark:text-indigo-400 transition cursor-pointer"
+              >
+                <Upload className="w-5 h-5" />
+                <span className="text-[11px] font-extrabold text-center leading-tight">
+                  Add Intraoral / X-Ray Image
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Color Legend Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700 text-[11px]">
@@ -1437,6 +1618,158 @@ export default function Dental3DOdontogramChart({
           </div>
         </div>
       </div>
+
+      {/* INTERACTIVE PATIENT IMAGE & X-RAY VIEWER MODAL (WHILE CHARTING) */}
+      {activeImageIndex !== null && patientGalleryImages[activeImageIndex] && (() => {
+        const currentImg = patientGalleryImages[activeImageIndex];
+        return (
+          <div
+            onClick={closeImageViewer}
+            className="fixed inset-0 z-[110] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-slate-900 border border-slate-700 rounded-3xl max-w-4xl w-full overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
+            >
+              {/* Viewer Top Toolbar */}
+              <div className="px-4 py-3 bg-slate-950/80 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-white">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="px-2 py-0.5 rounded-md bg-[#1C8DCD] text-[10px] font-black uppercase shrink-0">
+                    {currentImg.category}
+                  </span>
+                  <div className="min-w-0">
+                    <h4 className="font-extrabold text-xs sm:text-sm truncate">{currentImg.title}</h4>
+                    <p className="text-[10px] text-slate-400 truncate">
+                      {patient?.full_name_en} • Image {activeImageIndex + 1} of {patientGalleryImages.length}
+                      {currentImg.notes ? ` • ${currentImg.notes}` : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setImgZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    title="Zoom Out"
+                  >
+                    <ZoomOut className="w-4 h-4" />
+                  </button>
+                  <span className="text-[11px] font-mono font-bold px-1.5 text-slate-300">
+                    {Math.round(imgZoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setImgZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    title="Zoom In"
+                  >
+                    <ZoomIn className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImgRotation((r) => (r + 90) % 360)}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    title="Rotate 90°"
+                  >
+                    <RotateCw className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImgInverted((inv) => !inv)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                      imgInverted ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                    }`}
+                    title="Invert Colors (Helpful for Periapical / OPG X-Ray inspection)"
+                  >
+                    <Contrast className="w-3.5 h-3.5" />
+                    <span>Invert</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImgZoom(1);
+                      setImgRotation(0);
+                      setImgInverted(false);
+                    }}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    title="Reset View"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeImageViewer}
+                    className="p-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-600 text-white ml-1 cursor-pointer"
+                    title="Close Viewer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Main Image Canvas */}
+              <div className="relative flex-1 min-h-[360px] max-h-[70vh] bg-black/90 flex items-center justify-center overflow-auto p-4">
+                {patientGalleryImages.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prevIdx = (activeImageIndex - 1 + patientGalleryImages.length) % patientGalleryImages.length;
+                      openImageViewer(prevIdx);
+                    }}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 z-10 p-2.5 rounded-full bg-slate-800/80 hover:bg-[#1C8DCD] text-white shadow-lg cursor-pointer transition"
+                    title="Previous Patient Image"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                )}
+
+                <img
+                  src={currentImg.src}
+                  alt={currentImg.title}
+                  style={{
+                    transform: `scale(${imgZoom}) rotate(${imgRotation}deg)`,
+                    filter: imgInverted ? 'invert(1) contrast(1.15)' : 'none'
+                  }}
+                  className="max-h-[62vh] max-w-full object-contain transition-transform duration-150 select-none rounded-lg"
+                />
+
+                {patientGalleryImages.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextIdx = (activeImageIndex + 1) % patientGalleryImages.length;
+                      openImageViewer(nextIdx);
+                    }}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 z-10 p-2.5 rounded-full bg-slate-800/80 hover:bg-[#1C8DCD] text-white shadow-lg cursor-pointer transition"
+                    title="Next Patient Image"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Bottom Thumbnail Selector inside Lightbox */}
+              {patientGalleryImages.length > 1 && (
+                <div className="px-4 py-2.5 bg-slate-950/90 border-t border-slate-800 flex items-center gap-2 overflow-x-auto">
+                  {patientGalleryImages.map((thumb, idx) => (
+                    <button
+                      key={thumb.id}
+                      type="button"
+                      onClick={() => openImageViewer(idx)}
+                      className={`relative h-12 w-16 rounded-lg overflow-hidden border-2 shrink-0 transition cursor-pointer ${
+                        idx === activeImageIndex ? 'border-[#1C8DCD] scale-105' : 'border-slate-700 opacity-65 hover:opacity-100'
+                      }`}
+                    >
+                      <img src={thumb.src} alt={thumb.title} className="w-full h-full object-cover" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

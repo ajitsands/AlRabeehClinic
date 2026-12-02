@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../../db/indexedDB';
-import { useApp } from '../../context/AppContext';
+import { useApp, resolveDoctorRecordForUser, formatTime12h } from '../../context/AppContext';
+import { computeUnscheduledPlanItems } from '../../utils/treatmentPlanScheduleUtils';
 import {
   Stethoscope,
   Calendar,
@@ -20,7 +21,12 @@ import {
   Activity
 } from 'lucide-react';
 
-export default function ClinicalDashboardView({ onOpenNewPatient, onOpenNewAppointment }) {
+export default function ClinicalDashboardView({
+  onOpenNewPatient,
+  onOpenNewAppointment,
+  onOpenPatientProfile = null,
+  onOpenPatientCaseFile = null
+}) {
   const {
     setActiveTab,
     formatCurrency,
@@ -52,23 +58,54 @@ export default function ClinicalDashboardView({ onOpenNewPatient, onOpenNewAppoi
 
   const [recentPlans, setRecentPlans] = useState([]);
   const [recentCollections, setRecentCollections] = useState([]);
+  const [unscheduledPlans, setUnscheduledPlans] = useState([]);
   const [patientsMap, setPatientsMap] = useState({});
+  const [doctorsList, setDoctorsList] = useState([]);
+  const [allBranchAppts, setAllBranchAppts] = useState([]);
+  const [allBranchCases, setAllBranchCases] = useState([]);
+  const [allBranchSittings, setAllBranchSittings] = useState([]);
+
+  // Doctor Login Default Controls: Today's Schedule (Date-Between) & Assigned vs Others Scope
+  const getTodayLocal = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const [docSchedFrom, setDocSchedFrom] = useState(getTodayLocal);
+  const [docSchedTo, setDocSchedTo] = useState(getTodayLocal);
+  const [docScheduleScope, setDocScheduleScope] = useState('MY_SCHEDULE'); // 'MY_SCHEDULE' | 'OTHERS' | 'ALL'
+  const [docPatientScope, setDocPatientScope] = useState('MY_PATIENTS'); // 'MY_PATIENTS' | 'OTHERS' | 'ALL'
 
   const loadDashboardMetrics = async () => {
-    const today = new Date().toISOString().split('T')[0];
-    const [pts, cases, plans, sittings, followUps, cols, appts] = await Promise.all([
+    const today = getTodayLocal();
+    const [pts, docs, cases, plans, sittings, followUps, cols, apptsAll] = await Promise.all([
       db.patients.toArray(),
+      db.doctors.toArray(),
       db.case_files.toArray(),
       db.treatment_plans.toArray(),
       db.treatment_sittings.toArray(),
       db.follow_ups.toArray(),
       db.collections.toArray(),
-      db.appointments.where('appointment_date').equals(today).toArray()
+      db.appointments.toArray()
     ]);
+    const appts = apptsAll.filter((a) => a.appointment_date === today);
 
     const pMap = {};
     pts.forEach((p) => { pMap[p.id] = p; });
     setPatientsMap(pMap);
+    setDoctorsList(docs);
+
+    const dMap = {};
+    docs.forEach((d) => { dMap[d.id] = d; });
+
+    const unschedList = computeUnscheduledPlanItems({
+      plans,
+      sittings,
+      patientsMap: pMap,
+      doctorsMap: dMap,
+      activeBranchId,
+      isSuperAdmin
+    });
+    setUnscheduledPlans(unschedList);
 
     const filterBranch = (row) => isSuperAdmin || !row.branch_id || row.branch_id === activeBranchId;
 
@@ -78,6 +115,10 @@ export default function ClinicalDashboardView({ onOpenNewPatient, onOpenNewAppoi
     const bFollowUps = followUps.filter(filterBranch);
     const bCols = cols.filter(filterBranch);
     const bAppts = appts.filter((a) => a.status !== 'CANCELLED' && (!a.branch_id || a.branch_id === activeBranchId));
+
+    setAllBranchAppts(apptsAll.filter((a) => a.status !== 'CANCELLED' && filterBranch(a)));
+    setAllBranchCases(bCases);
+    setAllBranchSittings(bSittings);
 
     const approvedPlans = bPlans.filter((p) => p.approval_status === 'APPROVED');
     const suggestedPlans = bPlans.filter((p) => p.approval_status === 'SUGGESTED');
@@ -118,6 +159,73 @@ export default function ClinicalDashboardView({ onOpenNewPatient, onOpenNewAppoi
       showToast(err.message || 'Insert Smart Card in USB reader or use Simulator in Top Bar.', 'warning');
     }
   };
+
+  const activeDoctorProfile = useMemo(
+    () => (currentUser?.role === 'DOCTOR' ? resolveDoctorRecordForUser(currentUser, doctorsList) : null),
+    [currentUser, doctorsList]
+  );
+
+  const doctorScheduleItems = useMemo(() => {
+    if (!activeDoctorProfile) return [];
+    const myDocId = activeDoctorProfile.id;
+    const docsMap = {};
+    doctorsList.forEach((d) => { docsMap[d.id] = d; });
+
+    const apptEntries = allBranchAppts
+      .filter((a) => {
+        if (docScheduleScope === 'MY_SCHEDULE' && a.doctor_id !== myDocId) return false;
+        if (docScheduleScope === 'OTHERS' && a.doctor_id === myDocId) return false;
+        if (docSchedFrom && a.appointment_date < docSchedFrom) return false;
+        if (docSchedTo && a.appointment_date > docSchedTo) return false;
+        return true;
+      })
+      .map((a) => ({
+        id: `appt-${a.id}`,
+        kind: 'APPOINTMENT',
+        date: a.appointment_date,
+        time: a.start_time || '09:00',
+        patient_id: a.patient_id,
+        doctorName: docsMap[a.doctor_id]?.name || 'Doctor',
+        title: a.chief_complaint || 'Scheduled Chair Consultation',
+        status: a.status || 'CONFIRMED'
+      }));
+
+    const sittingEntries = allBranchSittings
+      .filter((s) => {
+        if (s.status === 'COMPLETED' || !s.scheduled_date) return false;
+        if (docScheduleScope === 'MY_SCHEDULE' && s.doctor_id !== myDocId) return false;
+        if (docScheduleScope === 'OTHERS' && s.doctor_id === myDocId) return false;
+        if (docSchedFrom && s.scheduled_date < docSchedFrom) return false;
+        if (docSchedTo && s.scheduled_date > docSchedTo) return false;
+        return true;
+      })
+      .map((s) => ({
+        id: `sit-${s.id}`,
+        kind: 'SITTING',
+        date: s.scheduled_date,
+        time: '10:00',
+        patient_id: s.patient_id,
+        doctorName: docsMap[s.doctor_id]?.name || s.performed_by_doctor_name || 'Doctor',
+        title: `Sitting #${s.sitting_number}: ${s.stage_title}`,
+        status: s.status || 'SCHEDULED'
+      }));
+
+    return [...apptEntries, ...sittingEntries].sort((a, b) => {
+      const cmpD = String(a.date || '').localeCompare(String(b.date || ''));
+      if (cmpD !== 0) return cmpD;
+      return String(a.time || '').localeCompare(String(b.time || ''));
+    });
+  }, [activeDoctorProfile, allBranchAppts, allBranchSittings, docScheduleScope, docSchedFrom, docSchedTo, doctorsList]);
+
+  const doctorAssignedCases = useMemo(() => {
+    if (!activeDoctorProfile) return [];
+    const myDocId = activeDoctorProfile.id;
+    return allBranchCases.filter((cf) => {
+      if (docPatientScope === 'MY_PATIENTS') return cf.doctor_id === myDocId;
+      if (docPatientScope === 'OTHERS') return cf.doctor_id !== myDocId;
+      return true;
+    });
+  }, [activeDoctorProfile, allBranchCases, docPatientScope]);
 
   return (
     <div className="space-y-4">
@@ -180,6 +288,206 @@ export default function ClinicalDashboardView({ onOpenNewPatient, onOpenNewAppoi
           )}
         </div>
       </div>
+
+      {/* DOCTOR LOGIN DEFAULT WORKSPACE: TODAY'S SCHEDULES + ASSIGNED PATIENT DETAILS */}
+      {activeDoctorProfile && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          {/* Left 7 Cols: Doctor's Today's Schedules (Default Today + Date Between + Others Toggle) */}
+          <div className="xl:col-span-7 bg-white dark:bg-slate-900 rounded-2xl border-2 border-[#1C8DCD]/40 dark:border-sky-800 p-5 shadow-sm space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <span className="px-2 py-0.5 rounded bg-[#1C8DCD] text-white text-[10px] font-black uppercase">
+                  DOCTOR LOGIN DEFAULT • TODAY'S CHAIR & SITTING SCHEDULE
+                </span>
+                <h2 className="font-extrabold text-base text-slate-900 dark:text-white mt-1">
+                  {activeDoctorProfile.name} — {docSchedFrom === getTodayLocal() && docSchedTo === getTodayLocal() ? "Today's Schedules" : 'Filtered Schedules'} ({doctorScheduleItems.length})
+                </h2>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'MY_SCHEDULE', label: '👨‍⚕️ My Schedule' },
+                  { id: 'OTHERS', label: '👥 Others' },
+                  { id: 'ALL', label: '🌐 All' }
+                ].map((sc) => (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    onClick={() => setDocScheduleScope(sc.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer border ${
+                      docScheduleScope === sc.id
+                        ? 'bg-[#0a2540] text-white border-[#0a2540]'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {sc.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Schedule Date-Between Bar */}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-bold text-slate-500">Date:</span>
+              <input
+                type="date"
+                value={docSchedFrom}
+                onChange={(e) => setDocSchedFrom(e.target.value)}
+                className="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+              />
+              <span className="text-slate-400">to</span>
+              <input
+                type="date"
+                value={docSchedTo}
+                onChange={(e) => setDocSchedTo(e.target.value)}
+                className="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const t = getTodayLocal();
+                  setDocSchedFrom(t);
+                  setDocSchedTo(t);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-extrabold cursor-pointer"
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('appointments')}
+                className="ml-auto text-xs font-extrabold text-[#1C8DCD] hover:underline cursor-pointer"
+              >
+                Open Full Chair Calendar →
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+              {doctorScheduleItems.length === 0 ? (
+                <div className="p-6 text-center rounded-xl bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-500 font-semibold">
+                  No appointments or scheduled sittings found for the selected date range.
+                </div>
+              ) : (
+                doctorScheduleItems.map((item) => {
+                  const pt = patientsMap[item.patient_id];
+                  return (
+                    <div
+                      key={item.id}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-[#1C8DCD]/15 text-[#1C8DCD] dark:text-sky-300 font-mono text-[11px] font-black">
+                            {formatDate(item.date)} • {formatTime12h(item.time)}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                            item.kind === 'APPOINTMENT' ? 'bg-purple-100 text-purple-800' : 'bg-orange-100 text-orange-800'
+                          }`}>
+                            {item.kind === 'APPOINTMENT' ? 'Chair Appt' : 'Plan Sitting'}
+                          </span>
+                          {docScheduleScope !== 'MY_SCHEDULE' && (
+                            <span className="text-[11px] font-bold text-slate-500">{item.doctorName}</span>
+                          )}
+                        </div>
+                        <div className="font-extrabold text-sm text-slate-900 dark:text-white mt-1">
+                          {pt?.full_name_en || 'Patient'} <span className="text-xs font-mono text-slate-500">({pt?.file_number || '-'})</span>
+                        </div>
+                        <div className="text-xs text-slate-600 dark:text-slate-300 truncate">{item.title}</div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onOpenPatientCaseFile ? onOpenPatientCaseFile(item.patient_id) : setActiveTab('case_files')}
+                          className="px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-extrabold cursor-pointer"
+                        >
+                          Case File
+                        </button>
+                        {onOpenPatientProfile && item.patient_id && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenPatientProfile(item.patient_id)}
+                            className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                          >
+                            Patient File
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Right 5 Cols: Doctor's Assigned Patients & Active Clinical Cases */}
+          <div className="xl:col-span-5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-sm space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-black uppercase">
+                  ASSIGNED PATIENT DETAILS
+                </span>
+                <h2 className="font-extrabold text-base text-slate-900 dark:text-white mt-1">
+                  {docPatientScope === 'MY_PATIENTS' ? 'My Assigned Patient Cases' : docPatientScope === 'OTHERS' ? "Others' Patient Cases" : 'All Clinic Cases'} ({doctorAssignedCases.length})
+                </h2>
+              </div>
+
+              <div className="flex items-center gap-1">
+                {[
+                  { id: 'MY_PATIENTS', label: 'My Assigned' },
+                  { id: 'OTHERS', label: 'Others' },
+                  { id: 'ALL', label: 'All' }
+                ].map(( tab ) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setDocPatientScope(tab.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer border ${
+                      docPatientScope === tab.id
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+              {doctorAssignedCases.length === 0 ? (
+                <p className="text-xs text-slate-500 py-6 text-center">No patient cases in this scope yet.</p>
+              ) : (
+                doctorAssignedCases.map((cf) => {
+                  const pt = patientsMap[cf.patient_id];
+                  return (
+                    <div
+                      key={cf.id}
+                      onClick={() => onOpenPatientCaseFile ? onOpenPatientCaseFile(cf.patient_id) : setActiveTab('case_files')}
+                      className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 hover:border-orange-500 transition cursor-pointer flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
+                            cf.specialty === 'ORTHO' ? 'bg-orange-100 text-orange-800' : 'bg-blue-100 text-blue-800'
+                          }`}>
+                            {cf.specialty}
+                          </span>
+                          <span className="font-mono text-[10px] font-bold text-slate-500">{cf.case_number}</span>
+                        </div>
+                        <div className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white truncate mt-0.5">
+                          {pt?.full_name_en || 'Patient'} <span className="text-[11px] font-mono text-slate-500">• {pt?.phone || ''}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate">{cf.chief_complaint}</div>
+                      </div>
+                      <span className="text-xs font-extrabold text-orange-600 shrink-0">Open →</span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 6 Primary Clinical & Financial KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
@@ -280,6 +588,103 @@ export default function ClinicalDashboardView({ onOpenNewPatient, onOpenNewAppoi
             {stats.totalPatients} Total Registered Patients
           </div>
         </div>
+      </div>
+
+      {/* UNSCHEDULED TREATMENT PLANS — ADMIN, DOCTOR & RECEPTIONIST POOL ACTION PANEL */}
+      <div className={`rounded-2xl border p-5 shadow-xs ${
+        unscheduledPlans.length > 0
+          ? 'bg-amber-50/75 dark:bg-amber-950/25 border-amber-300 dark:border-amber-800'
+          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+      }`}>
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 mb-3 border-b border-amber-200/70 dark:border-slate-800">
+          <div className="flex items-start gap-3">
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              unscheduledPlans.length > 0
+                ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/60 dark:text-amber-300'
+                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300'
+            }`}>
+              {unscheduledPlans.length > 0 ? <AlertTriangle className="w-5 h-5" /> : <CheckCircle2 className="w-5 h-5" />}
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                  unscheduledPlans.length > 0 ? 'bg-rose-600 text-white' : 'bg-emerald-600 text-white'
+                }`}>
+                  {unscheduledPlans.length > 0 ? 'ACTION REQUIRED — UNSCHEDULED PLANS POOL' : 'ALL PLANS SCHEDULED'}
+                </span>
+                <span className="text-xs font-extrabold text-amber-800 dark:text-amber-300">
+                  {unscheduledPlans.length} Plan{unscheduledPlans.length === 1 ? '' : 's'} • {unscheduledPlans.reduce((s, i) => s + i.unscheduledCount, 0)} Unscheduled Sittings Lying in Pool
+                </span>
+              </div>
+              <h3 className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white mt-1">
+                Treatment Plans Without Full Sitting Schedule (Doctor, Admin & Receptionist Pool)
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Tracks every assigned Treatment Plan where the Doctor has not yet specified sitting dates so Admin, Doctor, and Receptionist can schedule and follow up without missing any patient.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              onClick={() => setActiveTab('services')}
+              className="px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:border-indigo-400 cursor-pointer"
+            >
+              ⚙ Master Plans & Pricing
+            </button>
+            <button
+              onClick={() => setActiveTab('case_files')}
+              className="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-extrabold cursor-pointer"
+            >
+              Doctor / Admin Specify Dates
+            </button>
+            <button
+              onClick={() => setActiveTab('follow_ups')}
+              className="px-3.5 py-2 rounded-xl bg-[#0a2540] hover:bg-[#163a5f] text-white text-xs font-extrabold cursor-pointer"
+            >
+              Open Receptionist Pool ({unscheduledPlans.length})
+            </button>
+          </div>
+        </div>
+
+        {unscheduledPlans.length === 0 ? (
+          <p className="text-xs font-bold text-emerald-700 dark:text-emerald-400">
+            ✔ Every active Treatment Plan currently has scheduled sitting due dates synced to the Caller Follow-Up Queue.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {unscheduledPlans.slice(0, 6).map((item) => (
+              <div
+                key={item.plan.id}
+                onClick={() => setActiveTab('follow_ups')}
+                className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-slate-700 hover:border-orange-500 transition cursor-pointer flex items-start justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono text-[10px] font-black text-blue-700 dark:text-blue-400">
+                      {item.plan.plan_number}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[9px] font-black">
+                      {item.unscheduledCount}/{item.totalSittings} Unscheduled
+                    </span>
+                  </div>
+                  <div className="font-extrabold text-xs text-slate-900 dark:text-white truncate mt-0.5">
+                    {item.patient?.full_name_en || 'Patient'} — {item.plan.title}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {item.doctorName} • {item.daysWaiting === 0 ? 'Assigned today' : `${item.daysWaiting}d without schedule`}
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="font-mono text-xs font-black text-rose-600 dark:text-rose-400">
+                    {formatCurrency(item.plan.balance_amount)}
+                  </div>
+                  <span className="text-[10px] font-extrabold text-orange-600">Set Dates →</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Active Approved Treatment Plans & Recent Collections Split Grid */}

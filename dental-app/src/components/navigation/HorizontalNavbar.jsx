@@ -31,12 +31,18 @@ import {
   PhoneCall,
   Wallet,
   History,
-  Clock
+  Clock,
+  Search
 } from 'lucide-react';
 
 import SyncCenterModal from '../common/SyncCenterModal';
 
-export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointment, onResetPatientFile }) {
+export default function HorizontalNavbar({
+  onOpenNewPatient,
+  onOpenNewAppointment,
+  onResetPatientFile,
+  onOpenGlobalPatientSearch
+}) {
   const {
     activeTab,
     setActiveTab,
@@ -79,7 +85,7 @@ export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointmen
     { id: 'follow_ups', label: 'Follow-ups & Recall', icon: PhoneCall },
     { id: 'collections', label: 'Collections & Receipts', icon: Wallet },
     { id: 'doctors', label: 'Doctors', icon: Stethoscope },
-    { id: 'services', label: 'Services', icon: Sparkles },
+    { id: 'services', label: 'Plans & Services', icon: Sparkles },
     { id: 'branches_users', label: 'Branches & Staff', icon: Building2, badge: `${branches.length} Br` },
     { id: 'settings', label: 'Settings', icon: Settings },
     ...(isSuperAdmin
@@ -275,8 +281,24 @@ export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointmen
             </div>
           </div>
 
-          {/* Right Action Controls: Smart Card (UNTOUCHED), Book Slot, Sync, Theme, Profile & Logout */}
+          {/* Right Action Controls: Global Patient Search, Smart Card (UNTOUCHED), Book Slot, Sync, Theme, Profile & Logout */}
           <div className="flex items-center gap-2">
+            {/* Global Search Any Patient & History Lookup (Available to All Roles) */}
+            {onOpenGlobalPatientSearch && (
+              <button
+                type="button"
+                onClick={onOpenGlobalPatientSearch}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs font-extrabold transition cursor-pointer shadow-2xs"
+                title="Search Any Clinic Patient & View Full History / Case Files (Ctrl+K)"
+              >
+                <Search className="w-3.5 h-3.5 text-[#1C8DCD]" />
+                <span className="hidden xl:inline">Search Patient</span>
+                <span className="hidden 2xl:inline px-1.5 py-0.2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[9px] text-slate-400">
+                  Ctrl+K
+                </span>
+              </button>
+            )}
+
             {/* Smart Card Reader Quick Action */}
             <div className="relative">
               <div className="inline-flex rounded-xl shadow-xs">
@@ -357,10 +379,12 @@ export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointmen
               )}
             </div>
 
-            {/* Book Appointment */}
+            {/* Book Appointment (Navigates to Calendar & Chairs and opens Book Slot modal from ANY page) */}
             <button
+              type="button"
               onClick={onOpenNewAppointment}
-              className="hidden sm:flex items-center gap-1.5 px-3 py-2 text-xs font-extrabold rounded-xl bg-orange-600 hover:bg-orange-500 text-white shadow-xs transition cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-extrabold rounded-xl bg-orange-600 hover:bg-orange-500 text-white shadow-xs transition cursor-pointer"
+              title="Open Calendar & Book Chair Slot"
             >
               <PlusCircle className="w-4 h-4" />
               <span className="hidden lg:inline">Book Slot</span>
@@ -447,7 +471,7 @@ export default function HorizontalNavbar({ onOpenNewPatient, onOpenNewAppointmen
               <button
                 key={item.id}
                 onClick={(e) => {
-                  if (item.id === 'patients' && onResetPatientFile) {
+                  if ((item.id === 'patients' || item.id === 'case_files') && onResetPatientFile) {
                     onResetPatientFile();
                   }
                   setActiveTab(item.id);

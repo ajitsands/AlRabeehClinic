@@ -311,6 +311,34 @@ export function isSlotInBreak(timeSlot, settings) {
   return slotMins >= breakStartMins && slotMins < breakEndMins;
 }
 
+// Resolve the matching db.doctors record for a logged-in DOCTOR user
+export function resolveDoctorRecordForUser(user, doctorsList = []) {
+  if (!user || !Array.isArray(doctorsList) || doctorsList.length === 0) return null;
+  if (user.doctor_id) {
+    const byExplicit = doctorsList.find((d) => d.id === user.doctor_id);
+    if (byExplicit) return byExplicit;
+  }
+  const byId = doctorsList.find(
+    (d) =>
+      d.id === user.id ||
+      d.id === String(user.id || '').replace(/^usr-/, 'doc-') ||
+      d.id === String(user.id || '').replace(/^user-/, 'doc-')
+  );
+  if (byId) return byId;
+
+  if (user.email) {
+    const byEmail = doctorsList.find((d) => d.email && d.email.toLowerCase() === user.email.toLowerCase());
+    if (byEmail) return byEmail;
+  }
+
+  const cleanUserFull = String(user.full_name || '').toLowerCase().trim();
+  if (cleanUserFull) {
+    const byName = doctorsList.find((d) => String(d.name || '').toLowerCase().trim() === cleanUserFull);
+    if (byName) return byName;
+  }
+  return null;
+}
+
 export const DEFAULT_BRAND_COLORS = {
   menu_bg_mode: 'solid', // 'solid' | 'gradient'
   menu_bg_color: '#1C8DCD',
@@ -707,6 +735,7 @@ export function AppProvider({ children }) {
           }
           const createdDocUser = {
             id: doc.id.startsWith('doc-') ? doc.id.replace('doc-', 'usr-') : `usr-${doc.id}`,
+            doctor_id: doc.id,
             username: candidateUsername,
             password_hash: 'doc123',
             full_name: doc.name,
@@ -722,8 +751,19 @@ export function AppProvider({ children }) {
           await syncEngine.queueChange('users', createdDocUser.id, 'INSERT', createdDocUser);
           allUsers.push(createdDocUser);
           usersAddedOrPatched = true;
-        } else if (!matchedUser.password_hash || !String(matchedUser.password_hash).trim()) {
-          const patched = { ...matchedUser, password_hash: 'doc123' };
+        } else if (
+          !matchedUser.password_hash ||
+          !String(matchedUser.password_hash).trim() ||
+          matchedUser.doctor_id !== doc.id
+        ) {
+          const patched = {
+            ...matchedUser,
+            doctor_id: doc.id,
+            password_hash:
+              matchedUser.password_hash && String(matchedUser.password_hash).trim()
+                ? matchedUser.password_hash
+                : 'doc123'
+          };
           await db.users.put(patched);
           usersAddedOrPatched = true;
         }
@@ -860,12 +900,8 @@ export function AppProvider({ children }) {
       }
     });
 
-    // Default tab routing per role
-    if (matchedUser.role === 'DOCTOR') {
-      setActiveTab('case_files');
-    } else {
-      setActiveTab('dashboard');
-    }
+    // Default tab routing per role (Doctor sees Today's Schedules & Assigned Patients on Dashboard; Caller/Receptionist & Admin land on Dashboard)
+    setActiveTab('dashboard');
 
     showToast(`Welcome back, ${matchedUser.full_name}!`, 'success');
     return { ok: true, user: matchedUser };

@@ -56,12 +56,12 @@ export default function SearchablePatientSelect({
   };
 
   return (
-    <div className="relative w-full min-w-[280px] sm:min-w-[360px] md:min-w-[420px]" ref={dropdownRef}>
+    <div className="relative w-full min-w-0" ref={dropdownRef}>
       {/* Trigger Button (Select2 Style) */}
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="w-full flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-750 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 shadow-xs transition-all text-left focus:outline-none focus:ring-2 focus:ring-blue-500"
+        className="w-full min-w-0 flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-750 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700 shadow-xs transition-all text-left focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer"
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
           {selectedPatient ? (
@@ -92,7 +92,7 @@ export default function SearchablePatientSelect({
 
       {/* Select2-style Searchable Dropdown Menu */}
       {isOpen && (
-        <div className="absolute left-0 top-full mt-1.5 w-full bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 z-50 overflow-hidden animate-fadeIn">
+        <div className="absolute left-0 top-full mt-1.5 w-full min-w-[300px] sm:min-w-[380px] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 z-50 overflow-hidden animate-fadeIn">
           {/* Search Box Input */}
           <div className="p-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-850">
             <div className="relative">

@@ -1,10 +1,22 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../../db/indexedDB';
-import { useApp } from '../../context/AppContext';
+import { useApp, resolveDoctorRecordForUser } from '../../context/AppContext';
 import { syncEngine } from '../../services/syncEngine';
 import SearchablePatientSelect from '../common/SearchablePatientSelect';
 import Dental3DOdontogramChart from './Dental3DOdontogramChart';
 import VitalsAndAttachmentsManager from '../vitals/VitalsAndAttachmentsManager';
+import PatientClinicalSidebar from '../common/PatientClinicalSidebar';
+import {
+  getTreatmentPlanCatalog,
+  addDaysToIsoDate,
+  generateAutoSittingDates,
+  syncPlanSittingsAndFollowUps,
+  computeUnscheduledPlanItems,
+  orderPlanSittingsChronologically,
+  previewInsertedSittingPosition,
+  validateSittingCompletionOrder,
+  resequencePlanSittingsAndSync
+} from '../../utils/treatmentPlanScheduleUtils';
 import {
   DepartmentBadge,
   GenderBadge,
@@ -27,6 +39,7 @@ import {
   Sparkles,
   Calendar,
   AlertCircle,
+  AlertTriangle,
   Search,
   ChevronRight,
   ShieldCheck,
@@ -36,7 +49,10 @@ import {
   History,
   Upload,
   Activity,
-  ExternalLink
+  ExternalLink,
+  ArrowLeft,
+  Power,
+  Ban
 } from 'lucide-react';
 
 // Adult FDI 32-Tooth Quadrants
@@ -224,11 +240,16 @@ export function evaluateSittingLock(sit, plan, allCollections = []) {
   };
 }
 
-export default function DentalOrthoCaseManager({ initialPatientId = null, onOpenPatientFile = null }) {
+export default function DentalOrthoCaseManager({
+  initialPatientId = null,
+  onOpenPatientFile = null,
+  onClearInitialPatient = null
+}) {
   const {
     currentUser,
     activeBranchId,
     isSuperAdmin,
+    settings,
     formatCurrency,
     formatDate,
     formatDateTime,
@@ -258,11 +279,21 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
   const [vitals, setVitals] = useState([]);
   const [attachments, setAttachments] = useState([]);
   const [caseVitalsTrigger, setCaseVitalsTrigger] = useState(null); // { type: 'UPLOAD' | 'VITALS', nonce }
+  const [sidebarRefreshTick, setSidebarRefreshTick] = useState(0);
 
-  // Filters & Selection
-  const [specialtyFilter, setSpecialtyFilter] = useState('ALL'); // 'ALL' | 'DENTAL' | 'ORTHO'
+  // Filters & Selection (Doctors default to their own Assigned Cases + optional Today's Scheduled toggle, with option to see Others/All)
+  const [specialtyFilter, setSpecialtyFilter] = useState('ALL'); // 'ALL' | 'DENTAL' | 'ORTHO' | 'UNSCHEDULED_PLANS'
+  const [doctorCaseScope, setDoctorCaseScope] = useState(() =>
+    currentUser?.role === 'DOCTOR' ? 'MY_CASES' : 'ALL_CASES'
+  ); // 'MY_CASES' | 'OTHER_DOCTORS' | 'ALL_CASES'
+  const [onlyTodayScheduledCases, setOnlyTodayScheduledCases] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    setDoctorCaseScope(currentUser?.role === 'DOCTOR' ? 'MY_CASES' : 'ALL_CASES');
+  }, [currentUser?.id, currentUser?.role]);
   const [selectedCaseId, setSelectedCaseId] = useState(null);
+  const [focusedPatientIdOverride, setFocusedPatientIdOverride] = useState(initialPatientId || null);
   const [caseWorkspaceTab, setCaseWorkspaceTab] = useState('ALL'); // 'ALL' | 'CHART' | 'PLANS' | 'VITALS_FILES' | 'LOGS'
 
   // Create / Edit Case File Modal
@@ -277,17 +308,22 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
   const [caseOrthoAppliance, setCaseOrthoAppliance] = useState('METAL_BRACES');
   const [caseNotes, setCaseNotes] = useState('');
 
-  // Suggest Treatment Plan Modal
+  // Suggest / Edit Treatment Plan Modal (With Per-Sitting Due Dates & Master Catalog)
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
+  const [editingPlan, setEditingPlan] = useState(null);
   const [planTemplateId, setPlanTemplateId] = useState('tpl-rct-4');
   const [planTitle, setPlanTitle] = useState('');
   const [planTeethInput, setPlanTeethInput] = useState('');
   const [planTotalSittings, setPlanTotalSittings] = useState(4);
   const [planGrossFee, setPlanGrossFee] = useState(135.000);
   const [planDiscount, setPlanDiscount] = useState(0.000);
-  const [planApproveImmediately, setPlanApproveImmediately] = useState(false);
+  const [planApproveImmediately, setPlanApproveImmediately] = useState(true);
   const [planNotes, setPlanNotes] = useState('');
   const [planStageTitles, setPlanStageTitles] = useState([]);
+  const [planSittingDates, setPlanSittingDates] = useState([]);
+  const [planAutoStartDate, setPlanAutoStartDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [planAutoIntervalDays, setPlanAutoIntervalDays] = useState(7);
+  const [unscheduledDoctorFilter, setUnscheduledDoctorFilter] = useState('ALL'); // 'ALL' | 'MINE'
 
   // Update Sitting Clinical Modal (Doctor Sitting Update + Confirm + Admin Override)
   const [editingSitting, setEditingSitting] = useState(null);
@@ -304,6 +340,13 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
   const [unlockTargetSitting, setUnlockTargetSitting] = useState(null);
   const [unlockReasonInput, setUnlockReasonInput] = useState('');
 
+  // Add / Insert Extra Sitting Modal (Chronological Between-Date Placement)
+  const [addingSittingPlan, setAddingSittingPlan] = useState(null);
+  const [newSitStageTitle, setNewSitStageTitle] = useState('');
+  const [newSitScheduledDate, setNewSitScheduledDate] = useState('');
+  const [newSitInstallment, setNewSitInstallment] = useState(0);
+  const [newSitNotes, setNewSitNotes] = useState('');
+
   // Quick Collect Payment Modal inside Case View
   const [collectTargetPlan, setCollectTargetPlan] = useState(null);
   const [collectSittingId, setCollectSittingId] = useState('ALL_COMPLETED');
@@ -313,7 +356,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
   const [collectNotes, setCollectNotes] = useState('');
 
   const loadAllClinicalData = async () => {
-    const [cfs, tps, sits, cols, apps, pts, docs, srvs, vits, atts] = await Promise.all([
+    let [cfs, tps, sits, cols, apps, pts, docs, srvs, vits, atts] = await Promise.all([
       db.case_files.reverse().toArray(),
       db.treatment_plans.toArray(),
       db.treatment_sittings.toArray(),
@@ -326,6 +369,29 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
       db.attachments ? db.attachments.toArray() : Promise.resolve([])
     ]);
 
+    // Auto-normalize any plan whose sittings were stored out of chronological date order
+    const planIdsToNormalize = [];
+    tps.forEach((tp) => {
+      const pSits = sits
+        .filter((s) => s.treatment_plan_id === tp.id)
+        .sort((a, b) => Number(a.sitting_number || 0) - Number(b.sitting_number || 0));
+      if (pSits.length > 1) {
+        const expected = orderPlanSittingsChronologically(pSits);
+        const needsFix = expected.some((exp, idx) => exp.id !== pSits[idx]?.id || exp.sitting_number !== pSits[idx]?.sitting_number);
+        if (needsFix) planIdsToNormalize.push(tp.id);
+      }
+    });
+
+    if (planIdsToNormalize.length > 0) {
+      for (const pid of planIdsToNormalize) {
+        await resequencePlanSittingsAndSync({ planId: pid, db, syncEngine });
+      }
+      [tps, sits] = await Promise.all([
+        db.treatment_plans.toArray(),
+        db.treatment_sittings.toArray()
+      ]);
+    }
+
     setCaseFiles(cfs);
     setTreatmentPlans(tps);
     setSittings(sits);
@@ -336,18 +402,30 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     setServices(srvs);
     setVitals(vits);
     setAttachments(atts);
+    setSidebarRefreshTick((t) => t + 1);
 
     if (docs.length > 0 && !caseDoctorId) {
       setCaseDoctorId(docs[0].id);
     }
 
     if (initialPatientId) {
+      setFocusedPatientIdOverride(initialPatientId);
       const matchCase = cfs.find((c) => c.patient_id === initialPatientId);
-      if (matchCase) setSelectedCaseId(matchCase.id);
-    } else if (!selectedCaseId && cfs.length > 0) {
-      setSelectedCaseId(cfs[0].id);
+      if (matchCase) {
+        setSelectedCaseId(matchCase.id);
+      }
     }
   };
+
+  useEffect(() => {
+    if (initialPatientId) {
+      setFocusedPatientIdOverride(initialPatientId);
+      const matchCase = caseFiles.find((c) => c.patient_id === initialPatientId);
+      setSelectedCaseId(matchCase ? matchCase.id : null);
+    } else {
+      setFocusedPatientIdOverride(null);
+    }
+  }, [initialPatientId]);
 
   useEffect(() => {
     loadAllClinicalData();
@@ -378,10 +456,68 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     [patients, appointments, services, doctors, caseFiles, treatmentPlans]
   );
 
+  const activeMasterPlanTemplates = useMemo(
+    () => getTreatmentPlanCatalog(settings).filter((t) => t.is_active !== false),
+    [settings]
+  );
+
+  const unscheduledPlanItems = useMemo(
+    () =>
+      computeUnscheduledPlanItems({
+        plans: treatmentPlans,
+        sittings,
+        patientsMap,
+        doctorsMap,
+        activeBranchId,
+        isSuperAdmin
+      }),
+    [treatmentPlans, sittings, patientsMap, doctorsMap, activeBranchId, isSuperAdmin]
+  );
+
+  const loggedInDoctorRecord = useMemo(
+    () => (currentUser?.role === 'DOCTOR' ? resolveDoctorRecordForUser(currentUser, doctors) : null),
+    [currentUser, doctors]
+  );
+
+  const visibleUnscheduledPlans = useMemo(() => {
+    const myDocId = loggedInDoctorRecord?.id || currentUser?.doctor_id || null;
+    return unscheduledPlanItems.filter((item) => {
+      if (unscheduledDoctorFilter === 'MINE' && myDocId && item.plan.doctor_id !== myDocId) {
+        return false;
+      }
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const hay = `${item.plan.plan_number} ${item.plan.title} ${item.patient?.full_name_en || ''} ${item.patient?.file_number || ''} ${item.patient?.phone || ''} ${item.doctorName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [unscheduledPlanItems, unscheduledDoctorFilter, loggedInDoctorRecord, currentUser, searchQuery]);
+
   const filteredCases = useMemo(() => {
+    const myDocId = loggedInDoctorRecord?.id || currentUser?.doctor_id || null;
+    const todayStr = new Date().toISOString().split('T')[0];
+
     return caseFiles.filter((cf) => {
       if (!isSuperAdmin && cf.branch_id && cf.branch_id !== activeBranchId) return false;
-      if (specialtyFilter !== 'ALL' && cf.specialty !== specialtyFilter) return false;
+      if (specialtyFilter !== 'ALL' && specialtyFilter !== 'UNSCHEDULED_PLANS' && cf.specialty !== specialtyFilter) return false;
+
+      // Doctor Assigned Scope Filter (unless user actively typed a search query across patients)
+      if (myDocId && !searchQuery.trim()) {
+        if (doctorCaseScope === 'MY_CASES' && cf.doctor_id !== myDocId) return false;
+        if (doctorCaseScope === 'OTHER_DOCTORS' && cf.doctor_id === myDocId) return false;
+      }
+
+      if (onlyTodayScheduledCases) {
+        const hasTodayAppt = appointments.some(
+          (a) => a.patient_id === cf.patient_id && a.appointment_date === todayStr && a.status !== 'CANCELLED'
+        );
+        const hasTodaySit = sittings.some(
+          (s) => s.case_file_id === cf.id && s.scheduled_date === todayStr && s.status !== 'COMPLETED'
+        );
+        if (!hasTodayAppt && !hasTodaySit) return false;
+      }
+
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const pt = patientsMap[cf.patient_id];
@@ -390,10 +526,40 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
       }
       return true;
     });
-  }, [caseFiles, specialtyFilter, searchQuery, patientsMap, isSuperAdmin, activeBranchId]);
+  }, [
+    caseFiles,
+    specialtyFilter,
+    doctorCaseScope,
+    onlyTodayScheduledCases,
+    loggedInDoctorRecord,
+    currentUser,
+    appointments,
+    sittings,
+    searchQuery,
+    patientsMap,
+    isSuperAdmin,
+    activeBranchId
+  ]);
 
-  const activeCase = caseFiles.find((c) => c.id === selectedCaseId) || filteredCases[0] || null;
-  const activePatient = activeCase ? patientsMap[activeCase.patient_id] : null;
+  const activeCase = selectedCaseId ? caseFiles.find((c) => c.id === selectedCaseId) || null : null;
+  const activePatient = activeCase
+    ? patientsMap[activeCase.patient_id]
+    : focusedPatientIdOverride
+    ? patientsMap[focusedPatientIdOverride]
+    : null;
+  const samePatientCases = useMemo(
+    () => (activePatient ? caseFiles.filter((c) => c.patient_id === activePatient.id) : []),
+    [caseFiles, activePatient]
+  );
+
+  const handleBackToAllCaseFiles = () => {
+    setSelectedCaseId(null);
+    setFocusedPatientIdOverride(null);
+    if (onClearInitialPatient) {
+      onClearInitialPatient();
+    }
+  };
+
   const activeCasePlans = useMemo(
     () => treatmentPlans.filter((tp) => tp.case_file_id === activeCase?.id),
     [treatmentPlans, activeCase]
@@ -403,12 +569,12 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     [activeCase]
   );
   const activePatientVitals = useMemo(
-    () => (activeCase?.patient_id ? vitals.filter((v) => v.patient_id === activeCase.patient_id) : []),
-    [vitals, activeCase]
+    () => (activePatient?.id ? vitals.filter((v) => v.patient_id === activePatient.id) : []),
+    [vitals, activePatient]
   );
   const activePatientAttachments = useMemo(
-    () => (activeCase?.patient_id ? attachments.filter((a) => a.patient_id === activeCase.patient_id) : []),
-    [attachments, activeCase]
+    () => (activePatient?.id ? attachments.filter((a) => a.patient_id === activePatient.id) : []),
+    [attachments, activePatient]
   );
 
   // Append an Immutable Clinical/Financial Transaction Log to Case File + Super Admin Audit Log
@@ -551,7 +717,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
       setCaseNotes(existing.medical_notes || '');
     } else {
       setEditingCase(null);
-      setCasePatientId(initialPatientId || patients[0]?.id || '');
+      setCasePatientId(activePatient?.id || initialPatientId || patients[0]?.id || '');
       setCaseDoctorId(doctors[0]?.id || '');
       setCaseSpecialty(specialtyFilter === 'ORTHO' ? 'ORTHO' : 'DENTAL');
       setCaseComplaint('');
@@ -653,15 +819,25 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     showToast(`Case File ${cf.case_number} deleted and logged.`, 'info');
   };
 
-  // Open Suggest Treatment Plan Modal
+  // Open Suggest / Assign Treatment Plan Modal (Uses Master Treatment Plan Catalog)
   const handleOpenSuggestPlan = () => {
     if (!activeCase) return;
-    const defaultTpl = activeCase.specialty === 'ORTHO'
-      ? MULTI_SITTING_TEMPLATES.find((t) => t.id === 'tpl-ortho-12')
-      : MULTI_SITTING_TEMPLATES.find((t) => t.id === 'tpl-rct-4');
+    const todayStr = new Date().toISOString().split('T')[0];
+    const catalogList = activeMasterPlanTemplates.length > 0 ? activeMasterPlanTemplates : MULTI_SITTING_TEMPLATES;
+    const defaultTpl =
+      (activeCase.specialty === 'ORTHO'
+        ? catalogList.find((t) => t.specialty === 'ORTHO')
+        : catalogList.find((t) => t.specialty !== 'ORTHO')) || catalogList[0];
 
-    setPlanTemplateId(defaultTpl.id);
-    setPlanTitle(defaultTpl.label.replace(/^[^\w]+/, '').trim());
+    const tplTitle = (defaultTpl?.name || defaultTpl?.label || 'Dental Treatment Plan')
+      .replace(/^[^\w]+/, '')
+      .trim();
+    const sitCount = Math.max(1, Number(defaultTpl?.sittings || 1));
+    const stepDays = Number(defaultTpl?.intervalDays ?? (activeCase.specialty === 'ORTHO' ? 28 : 7));
+
+    setEditingPlan(null);
+    setPlanTemplateId(defaultTpl?.id || '');
+    setPlanTitle(tplTitle);
     setPlanTeethInput(
       activeCase.selected_teeth?.length > 0
         ? activeCase.selected_teeth.join(', ')
@@ -669,31 +845,167 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
           ? 'UPPER_LOWER_ARCH'
           : '46'
     );
-    setPlanTotalSittings(defaultTpl.sittings);
-    setPlanGrossFee(defaultTpl.defaultFee);
+    setPlanTotalSittings(sitCount);
+    setPlanGrossFee(Number(defaultTpl?.defaultFee || 0));
     setPlanDiscount(0);
-    setPlanStageTitles(defaultTpl.stages);
-    setPlanApproveImmediately(false);
+    setPlanStageTitles(
+      Array.isArray(defaultTpl?.stages) && defaultTpl.stages.length > 0
+        ? defaultTpl.stages.slice(0, sitCount)
+        : Array.from({ length: sitCount }, (_, idx) => `Sitting ${idx + 1}: ${tplTitle} — Stage ${idx + 1}`)
+    );
+    setPlanAutoStartDate(todayStr);
+    setPlanAutoIntervalDays(stepDays);
+    setPlanSittingDates(generateAutoSittingDates(todayStr, sitCount, stepDays));
+    setPlanApproveImmediately(true);
     setPlanNotes('');
     setIsPlanModalOpen(true);
   };
 
+  // Open Edit Treatment Plan / Specify Sitting Due Dates Modal (Works inside Case File OR from Unscheduled Plans List)
+  const handleOpenEditPlan = (plan) => {
+    if (!plan) return;
+    const todayStr = new Date().toISOString().split('T')[0];
+    const existingSits = sittings
+      .filter((s) => s.treatment_plan_id === plan.id)
+      .sort((a, b) => a.sitting_number - b.sitting_number);
+    const count = Math.max(1, Number(plan.total_sittings || existingSits.length || 1));
+
+    const stages = Array.from({ length: count }, (_, idx) => {
+      const s = existingSits.find((row) => row.sitting_number === idx + 1);
+      return (
+        s?.stage_title ||
+        plan.stage_templates?.[idx] ||
+        `Sitting ${idx + 1} of ${count}: ${plan.title}`
+      );
+    });
+
+    const dates = Array.from({ length: count }, (_, idx) => {
+      const s = existingSits.find((row) => row.sitting_number === idx + 1);
+      return s?.scheduled_date || '';
+    });
+
+    setEditingPlan(plan);
+    setPlanTemplateId('CUSTOM_EDIT');
+    setPlanTitle(plan.title || '');
+    setPlanTeethInput(plan.procedures?.[0]?.tooth_numbers?.join(', ') || '');
+    setPlanTotalSittings(count);
+    setPlanGrossFee(Number(plan.gross_amount ?? plan.approved_amount ?? 0));
+    setPlanDiscount(Number(plan.discount_amount || 0));
+    setPlanStageTitles(stages);
+    setPlanSittingDates(dates);
+    setPlanAutoStartDate(dates.find(Boolean) || todayStr);
+    setPlanAutoIntervalDays(plan.specialty === 'ORTHO' ? 28 : 7);
+    setPlanApproveImmediately(true);
+    setPlanNotes(plan.notes || '');
+    setIsPlanModalOpen(true);
+  };
+
+  // Enable / Disable an Assigned Patient Treatment Plan
+  const handleToggleDisablePlan = async (plan) => {
+    if (!plan) return;
+    const currentlyDisabled = Boolean(plan.is_disabled || plan.clinical_status === 'DISABLED');
+
+    if (!currentlyDisabled && Number(plan.paid_amount || 0) > 0 && !isAdminUser) {
+      showToast('Only Clinic Admin can disable a Treatment Plan that already has collected payments.', 'error');
+      return;
+    }
+
+    const reason = await showPromptPopup({
+      title: currentlyDisabled
+        ? `Re-Enable Treatment Plan ${plan.plan_number}`
+        : `Disable Treatment Plan ${plan.plan_number}`,
+      message: currentlyDisabled
+        ? `Re-activate "${plan.title}" so its sittings and recall schedule resume?`
+        : `Disable "${plan.title}"? Disabled plans are paused from active clinical & recall queues while preserving full audit history.`,
+      inputLabel: currentlyDisabled ? 'Re-Activation Note *' : 'Reason for Disabling Plan *',
+      defaultValue: currentlyDisabled
+        ? 'Patient resumed clinical treatment plan'
+        : 'Patient deferred / switched treatment option',
+      confirmText: currentlyDisabled ? 'Enable Treatment Plan' : 'Disable Treatment Plan',
+      variant: currentlyDisabled ? 'info' : 'warning'
+    });
+    if (reason === null) return;
+
+    const nowIso = new Date().toISOString();
+    const nextDisabled = !currentlyDisabled;
+    const updatedPlan = {
+      ...plan,
+      is_disabled: nextDisabled,
+      disabled_reason: nextDisabled ? reason : null,
+      disabled_at: nextDisabled ? nowIso : null,
+      clinical_status: nextDisabled
+        ? 'DISABLED'
+        : plan.approval_status === 'APPROVED'
+          ? 'IN_PROGRESS'
+          : 'NOT_STARTED',
+      updated_at: nowIso
+    };
+
+    await db.treatment_plans.put(updatedPlan);
+    await syncEngine.queueChange('treatment_plans', plan.id, 'UPDATE', updatedPlan);
+
+    // Pause or resume pending follow-ups linked to this plan
+    const planFups = await db.follow_ups.where('treatment_plan_id').equals(plan.id).toArray();
+    for (const f of planFups) {
+      if (nextDisabled && f.status !== 'BOOKED') {
+        const paused = { ...f, status: 'PAUSED_PLAN_DISABLED', updated_at: nowIso };
+        await db.follow_ups.put(paused);
+        await syncEngine.queueChange('follow_ups', f.id, 'UPDATE', paused);
+      } else if (!nextDisabled && f.status === 'PAUSED_PLAN_DISABLED') {
+        const resumed = { ...f, status: 'PENDING', updated_at: nowIso };
+        await db.follow_ups.put(resumed);
+        await syncEngine.queueChange('follow_ups', f.id, 'UPDATE', resumed);
+      }
+    }
+
+    await appendCaseTransactionLog(plan.case_file_id, {
+      action_type: nextDisabled ? 'PLAN_DISABLED' : 'PLAN_ENABLED',
+      summary: `${nextDisabled ? 'Disabled' : 'Re-enabled'} Treatment Plan ${plan.plan_number} (${plan.title})`,
+      reason
+    });
+
+    await loadAllClinicalData();
+    showToast(
+      nextDisabled
+        ? `Treatment Plan ${plan.plan_number} disabled.`
+        : `Treatment Plan ${plan.plan_number} re-enabled!`,
+      'info'
+    );
+  };
+
   const handleSelectPlanTemplate = (tplId) => {
     setPlanTemplateId(tplId);
-    const tpl = MULTI_SITTING_TEMPLATES.find((t) => t.id === tplId);
+    const catalogList = activeMasterPlanTemplates.length > 0 ? activeMasterPlanTemplates : MULTI_SITTING_TEMPLATES;
+    const tpl = catalogList.find((t) => t.id === tplId) || MULTI_SITTING_TEMPLATES.find((t) => t.id === tplId);
     if (tpl) {
-      setPlanTitle(tpl.label.replace(/^[^\w]+/, '').trim());
-      setPlanTotalSittings(tpl.sittings);
-      setPlanGrossFee(tpl.defaultFee);
-      setPlanStageTitles(tpl.stages);
+      const cleanName = (tpl.name || tpl.label || '').replace(/^[^\w]+/, '').trim();
+      const count = Math.max(1, Number(tpl.sittings || 1));
+      const stepDays = Number(tpl.intervalDays ?? (tpl.specialty === 'ORTHO' ? 28 : 7));
+      setPlanTitle(cleanName);
+      setPlanTotalSittings(count);
+      setPlanGrossFee(Number(tpl.defaultFee || 0));
+      setPlanAutoIntervalDays(stepDays);
+      setPlanStageTitles(
+        Array.isArray(tpl.stages) && tpl.stages.length > 0
+          ? tpl.stages.slice(0, count)
+          : Array.from({ length: count }, (_, idx) => `Sitting ${idx + 1}: ${cleanName} — Stage ${idx + 1}`)
+      );
+      setPlanSittingDates(generateAutoSittingDates(planAutoStartDate, count, stepDays));
     } else if (tplId.startsWith('srv:')) {
       const srv = services.find((s) => s.id === tplId.replace('srv:', ''));
       if (srv) {
-        const count = Number(srv.default_sittings || 1);
+        const count = Math.max(1, Number(srv.default_sittings || 1));
+        const stepDays = count > 1 ? 7 : 0;
         setPlanTitle(srv.name);
         setPlanTotalSittings(count);
         setPlanGrossFee(Number(srv.price || 0));
-        setPlanStageTitles(Array.from({ length: count }, (_, idx) => `Sitting ${idx + 1}: ${srv.name} — Stage ${idx + 1}`));
+        setPlanAutoIntervalDays(stepDays);
+        setPlanStageTitles(
+          Array.from({ length: count }, (_, idx) =>
+            count === 1 ? `Sitting 1: ${srv.name}` : `Sitting ${idx + 1}: ${srv.name} — Stage ${idx + 1}`
+          )
+        );
+        setPlanSittingDates(generateAutoSittingDates(planAutoStartDate, count, stepDays));
       }
     }
   };
@@ -708,117 +1020,180 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
       }
       return next.slice(0, count);
     });
+    setPlanSittingDates((prev) => {
+      const next = [...prev];
+      while (next.length < count) {
+        const prevDate = next[next.length - 1];
+        next.push(
+          prevDate && Number(planAutoIntervalDays) > 0
+            ? addDaysToIsoDate(prevDate, Number(planAutoIntervalDays))
+            : ''
+        );
+      }
+      return next.slice(0, count);
+    });
   };
 
-  // Generate Sitting rows helper
-  const createSittingsForPlan = async (planRecord, customStages = []) => {
-    const count = Number(planRecord.total_sittings || 1);
-    const perSittingInstallment = Number((planRecord.approved_amount / count).toFixed(3));
-    const today = new Date().toISOString().split('T')[0];
-    const nowIso = new Date().toISOString();
-
-    const createdSits = [];
-    for (let i = 0; i < count; i++) {
-      const num = i + 1;
-      const sit = {
-        id: `sit-${planRecord.id}-${num}`,
-        treatment_plan_id: planRecord.id,
-        case_file_id: planRecord.case_file_id,
-        patient_id: planRecord.patient_id,
-        doctor_id: planRecord.doctor_id,
-        branch_id: planRecord.branch_id,
-        specialty: planRecord.specialty,
-        sitting_number: num,
-        total_sittings: count,
-        tooth_numbers: planRecord.procedures?.[0]?.tooth_numbers?.join(', ') || '',
-        stage_title: customStages[i] || `Sitting ${num} of ${count}: ${planRecord.title}`,
-        status: num === 1 ? 'SCHEDULED' : 'PENDING',
-        scheduled_date: num === 1 ? today : null,
-        completed_date: null,
-        doctor_clinical_notes: '',
-        next_sitting_date: null,
-        performed_by_doctor_name: planRecord.doctor_name,
-        planned_installment: perSittingInstallment,
-        is_billed: false,
-        process_confirmed: false,
-        created_at: nowIso,
-        updated_at: nowIso
-      };
-      createdSits.push(sit);
-    }
-
-    await db.treatment_sittings.bulkPut(createdSits);
-    for (const s of createdSits) {
-      await syncEngine.queueChange('treatment_sittings', s.id, 'INSERT', s);
-    }
-
-    const firstFollowUpId = `fup-${planRecord.id}-1`;
-    const firstFollowUp = {
-      id: firstFollowUpId,
-      patient_id: planRecord.patient_id,
-      case_file_id: planRecord.case_file_id,
-      treatment_plan_id: planRecord.id,
-      sitting_id: createdSits[0]?.id || null,
-      doctor_id: planRecord.doctor_id,
-      branch_id: planRecord.branch_id,
-      specialty: planRecord.specialty,
-      due_date: today,
-      reason: `Sitting 1 of ${count} — ${planRecord.title}`,
-      status: 'PENDING',
-      call_outcome: 'NOT_CALLED',
-      doctor_notes: 'Approved treatment plan initiated — schedule first clinical sitting.',
-      reception_notes: '',
-      updated_at: nowIso
-    };
-    await db.follow_ups.put(firstFollowUp);
-    await syncEngine.queueChange('follow_ups', firstFollowUpId, 'INSERT', firstFollowUp);
+  const handleAutoFillSittingDates = () => {
+    const start = planAutoStartDate || new Date().toISOString().split('T')[0];
+    setPlanSittingDates(generateAutoSittingDates(start, planTotalSittings, planAutoIntervalDays));
   };
 
-  // Save Suggested (or Immediately Approved) Treatment Plan
+  const handleClearAllSittingDates = () => {
+    setPlanSittingDates((prev) =>
+      prev.map((d, idx) => {
+        if (editingPlan) {
+          const existingSit = sittings.find(
+            (s) => s.treatment_plan_id === editingPlan.id && s.sitting_number === idx + 1
+          );
+          if (existingSit?.status === 'COMPLETED') return d;
+        }
+        return '';
+      })
+    );
+  };
+
+  // Save New OR Edited Treatment Plan + Per-Sitting Due Dates + Sync Caller Follow-Ups
   const handleSaveTreatmentPlan = async (e) => {
     e.preventDefault();
-    if (!activeCase || !planTitle.trim()) return;
+    const targetCase = editingPlan
+      ? caseFiles.find((c) => c.id === editingPlan.case_file_id) || activeCase
+      : activeCase;
+    if ((!targetCase && !editingPlan) || !planTitle.trim()) return;
 
     const gross = Math.max(0, Number(planGrossFee) || 0);
     const disc = Math.max(0, Math.min(gross, Number(planDiscount) || 0));
     const approvedNet = Number((gross - disc).toFixed(3));
-    const planId = `tp-${Date.now()}`;
-    const planNumber = await generateDocumentCode('TP', 'treatment_plans', 'plan_number', activeCase.branch_id);
     const teethArr = planTeethInput.split(',').map((s) => s.trim()).filter(Boolean);
     const nowIso = new Date().toISOString();
+    const count = Math.max(1, Number(planTotalSittings) || 1);
+
+    if (editingPlan) {
+      const existingSits = sittings
+        .filter((s) => s.treatment_plan_id === editingPlan.id)
+        .sort((a, b) => a.sitting_number - b.sitting_number);
+      const paid = Number(editingPlan.paid_amount || 0);
+      const newBalance = Math.max(0, Number((approvedNet - paid).toFixed(3)));
+      const shouldBeApproved = editingPlan.approval_status === 'APPROVED' || planApproveImmediately;
+      const doneCount = existingSits.filter((s) => s.status === 'COMPLETED').length;
+
+      const updatedPlan = {
+        ...editingPlan,
+        title: planTitle.trim(),
+        procedures: [
+          {
+            id: editingPlan.procedures?.[0]?.id || `proc-${Date.now()}`,
+            name: planTitle.trim(),
+            tooth_numbers: teethArr,
+            sittings_count: count,
+            gross_fee: gross,
+            discount: disc,
+            net_fee: approvedNet
+          }
+        ],
+        stage_templates: planStageTitles.slice(0, count),
+        total_sittings: count,
+        completed_sittings: doneCount,
+        gross_amount: gross,
+        discount_amount: disc,
+        approved_amount: approvedNet,
+        balance_amount: newBalance,
+        approval_status: shouldBeApproved ? 'APPROVED' : editingPlan.approval_status,
+        approved_at: shouldBeApproved ? editingPlan.approved_at || nowIso : null,
+        approved_by_name: shouldBeApproved
+          ? editingPlan.approved_by_name || currentUser?.full_name || 'Doctor / Admin'
+          : null,
+        clinical_status: editingPlan.is_disabled
+          ? 'DISABLED'
+          : doneCount >= count
+            ? 'COMPLETED'
+            : shouldBeApproved
+              ? 'IN_PROGRESS'
+              : 'NOT_STARTED',
+        notes: planNotes.trim(),
+        updated_at: nowIso
+      };
+
+      await db.treatment_plans.put(updatedPlan);
+      await syncEngine.queueChange('treatment_plans', updatedPlan.id, 'UPDATE', updatedPlan);
+
+      // Remove any trailing unbilled non-completed sittings if count was reduced
+      for (const oldSit of existingSits) {
+        if (oldSit.sitting_number > count && oldSit.status !== 'COMPLETED' && !oldSit.is_billed) {
+          await db.treatment_sittings.delete(oldSit.id);
+          await syncEngine.queueChange('treatment_sittings', oldSit.id, 'DELETE', { id: oldSit.id });
+        }
+      }
+
+      if (shouldBeApproved) {
+        await syncPlanSittingsAndFollowUps({
+          planRecord: updatedPlan,
+          stageTitles: planStageTitles.slice(0, count),
+          sittingDates: planSittingDates.slice(0, count),
+          existingSittings: existingSits.filter((s) => s.sitting_number <= count),
+          db,
+          syncEngine
+        });
+      }
+
+      const scheduledCount = planSittingDates.slice(0, count).filter((d) => d && String(d).trim()).length;
+      if (targetCase?.id) {
+        await appendCaseTransactionLog(targetCase.id, {
+          action_type: 'PLAN_UPDATED',
+          summary: `Updated Plan ${updatedPlan.plan_number} (${updatedPlan.title}) — ${count} Sittings (${scheduledCount}/${count} Scheduled) • ${formatCurrency(approvedNet)}`
+        });
+      }
+
+      setIsPlanModalOpen(false);
+      setEditingPlan(null);
+      await loadAllClinicalData();
+      setSidebarRefreshTick((t) => t + 1);
+      showToast(
+        scheduledCount === count
+          ? `Plan ${updatedPlan.plan_number} updated & all ${count} sitting due dates synced to Caller Queue!`
+          : `Plan ${updatedPlan.plan_number} saved (${count - scheduledCount} sitting(s) remain in Unscheduled Pool).`,
+        'success'
+      );
+      return;
+    }
+
+    const planId = `tp-${Date.now()}`;
+    const planNumber = await generateDocumentCode('TP', 'treatment_plans', 'plan_number', targetCase.branch_id);
 
     const planRecord = {
       id: planId,
       plan_number: planNumber,
-      case_file_id: activeCase.id,
-      patient_id: activeCase.patient_id,
-      doctor_id: activeCase.doctor_id,
-      doctor_name: activeCase.doctor_name,
-      branch_id: activeCase.branch_id || activeBranchId,
-      specialty: activeCase.specialty,
+      case_file_id: targetCase.id,
+      patient_id: targetCase.patient_id,
+      doctor_id: targetCase.doctor_id,
+      doctor_name: targetCase.doctor_name,
+      branch_id: targetCase.branch_id || activeBranchId,
+      specialty: targetCase.specialty,
       title: planTitle.trim(),
+      is_disabled: false,
       procedures: [
         {
           id: `proc-${Date.now()}`,
           name: planTitle.trim(),
           tooth_numbers: teethArr,
-          sittings_count: Number(planTotalSittings),
+          sittings_count: count,
           gross_fee: gross,
           discount: disc,
           net_fee: approvedNet
         }
       ],
-      stage_templates: planStageTitles,
-      total_sittings: Number(planTotalSittings),
+      stage_templates: planStageTitles.slice(0, count),
+      planned_sitting_dates: planSittingDates.slice(0, count),
+      total_sittings: count,
       completed_sittings: 0,
       gross_amount: gross,
       discount_amount: disc,
       approved_amount: approvedNet,
-      paid_amount: 0.000,
+      paid_amount: 0.0,
       balance_amount: approvedNet,
       approval_status: planApproveImmediately ? 'APPROVED' : 'SUGGESTED',
       approved_at: planApproveImmediately ? nowIso : null,
-      approved_by_name: planApproveImmediately ? (currentUser?.full_name || activeCase.doctor_name) : null,
+      approved_by_name: planApproveImmediately ? currentUser?.full_name || targetCase.doctor_name : null,
       patient_consent_signed: Boolean(planApproveImmediately),
       clinical_status: planApproveImmediately ? 'IN_PROGRESS' : 'NOT_STARTED',
       notes: planNotes.trim(),
@@ -829,26 +1204,37 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     await db.treatment_plans.put(planRecord);
     await syncEngine.queueChange('treatment_plans', planId, 'INSERT', planRecord);
 
-    await db.case_files.update(activeCase.id, {
+    await db.case_files.update(targetCase.id, {
       status: planApproveImmediately ? 'IN_TREATMENT' : 'TREATMENT_PLANNED',
       updated_at: nowIso
     });
 
     if (planApproveImmediately) {
-      await createSittingsForPlan(planRecord, planStageTitles);
+      await syncPlanSittingsAndFollowUps({
+        planRecord,
+        stageTitles: planStageTitles.slice(0, count),
+        sittingDates: planSittingDates.slice(0, count),
+        existingSittings: [],
+        db,
+        syncEngine
+      });
     }
 
-    await appendCaseTransactionLog(activeCase.id, {
+    const scheduledCount = planSittingDates.slice(0, count).filter((d) => d && String(d).trim()).length;
+    await appendCaseTransactionLog(targetCase.id, {
       action_type: planApproveImmediately ? 'PLAN_APPROVED' : 'PLAN_SUGGESTED',
-      summary: `${planApproveImmediately ? 'Suggested & Approved' : 'Suggested'} Treatment Plan ${planNumber} (${planTitle.trim()}) — ${planTotalSittings} Sittings • ${formatCurrency(approvedNet)}`
+      summary: `${planApproveImmediately ? 'Assigned & Approved' : 'Suggested'} Treatment Plan ${planNumber} (${planTitle.trim()}) — ${count} Sittings (${scheduledCount} Scheduled) • ${formatCurrency(approvedNet)}`
     });
 
     setIsPlanModalOpen(false);
     await loadAllClinicalData();
+    setSidebarRefreshTick((t) => t + 1);
     showToast(
       planApproveImmediately
-        ? `Plan ${planNumber} Approved & ${planTotalSittings} Sittings Generated!`
-        : `Suggested Treatment Plan ${planNumber} saved!`,
+        ? scheduledCount < count
+          ? `Plan ${planNumber} Assigned! ${count - scheduledCount} unscheduled sitting(s) flagged in Unscheduled Pool.`
+          : `Plan ${planNumber} Assigned & all ${count} sitting due dates sent to Caller Follow-Up Queue!`
+        : `Suggested Plan ${planNumber} saved (awaiting approval & schedule).`,
       'success'
     );
   };
@@ -871,7 +1257,14 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
 
     const existingSits = sittings.filter((s) => s.treatment_plan_id === plan.id);
     if (existingSits.length === 0) {
-      await createSittingsForPlan(updated, plan.stage_templates || []);
+      await syncPlanSittingsAndFollowUps({
+        planRecord: updated,
+        stageTitles: plan.stage_templates || [],
+        sittingDates: plan.planned_sitting_dates || [],
+        existingSittings: [],
+        db,
+        syncEngine
+      });
     }
 
     await db.case_files.update(plan.case_file_id, {
@@ -885,62 +1278,92 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     });
 
     await loadAllClinicalData();
-    showToast(`Treatment Plan ${plan.plan_number} Approved! Multi-sitting tracker activated.`, 'success');
+    showToast(`Treatment Plan ${plan.plan_number} Approved!`, 'success');
   };
 
-  // Add an Extra Sitting dynamically (Starts 24h Delete/Edit Window before Billing/Confirmation)
-  const handleAddExtraSitting = async (plan) => {
-    const planSits = sittings
-      .filter((s) => s.treatment_plan_id === plan.id)
-      .sort((a, b) => a.sitting_number - b.sitting_number);
+  // Open "Add / Insert Clinical Sitting" Modal (Places sitting chronologically between dates!)
+  const handleAddExtraSitting = (plan) => {
+    if (!plan) return;
+    const todayStr = new Date().toISOString().split('T')[0];
+    const planSits = orderPlanSittingsChronologically(
+      sittings.filter((s) => s.treatment_plan_id === plan.id)
+    );
     const nextNum = planSits.length + 1;
-    const nowIso = new Date().toISOString();
+    setAddingSittingPlan(plan);
+    setNewSitStageTitle(`Sitting ${nextNum}: Additional Clinical Sitting / Review`);
+    setNewSitScheduledDate(todayStr);
+    setNewSitInstallment(0);
+    setNewSitNotes('');
+  };
 
-    const newSit = {
-      id: `sit-${plan.id}-${nextNum}-${Date.now()}`,
+  const handleConfirmAddSitting = async (e) => {
+    e.preventDefault();
+    if (!addingSittingPlan || !newSitStageTitle.trim()) return;
+
+    const plan = addingSittingPlan;
+    const existingPlanSits = orderPlanSittingsChronologically(
+      sittings.filter((s) => s.treatment_plan_id === plan.id)
+    );
+    const tempNum = existingPlanSits.length + 1;
+    const nowIso = new Date().toISOString();
+    const cleanSchedDate = newSitScheduledDate ? String(newSitScheduledDate).trim() : null;
+
+    const newSitId = `sit-${plan.id}-${Date.now()}`;
+    const draftSit = {
+      id: newSitId,
       treatment_plan_id: plan.id,
       case_file_id: plan.case_file_id,
       patient_id: plan.patient_id,
       doctor_id: plan.doctor_id,
       branch_id: plan.branch_id,
       specialty: plan.specialty,
-      sitting_number: nextNum,
-      total_sittings: nextNum,
+      sitting_number: tempNum,
+      total_sittings: tempNum,
       tooth_numbers: plan.procedures?.[0]?.tooth_numbers?.join(', ') || '',
-      stage_title: `Sitting ${nextNum}: Additional Clinical Sitting / Review`,
-      status: 'PENDING',
-      scheduled_date: null,
+      stage_title: newSitStageTitle.trim(),
+      status: cleanSchedDate ? 'SCHEDULED' : 'PENDING',
+      scheduled_date: cleanSchedDate,
       completed_date: null,
-      doctor_clinical_notes: '',
+      doctor_clinical_notes: newSitNotes.trim(),
       next_sitting_date: null,
       performed_by_doctor_name: currentUser?.full_name || plan.doctor_name,
-      planned_installment: 0.000,
+      planned_installment: Math.max(0, Number(newSitInstallment) || 0),
       is_billed: false,
       process_confirmed: false,
       added_by_doctor_at: nowIso,
       created_at: nowIso,
-      updated_at: nowIso
+      updated_at: nowIso,
+      _isNewlyInserted: true
     };
 
-    await db.treatment_sittings.put(newSit);
-    await syncEngine.queueChange('treatment_sittings', newSit.id, 'INSERT', newSit);
+    // Order chronologically BEFORE saving so if scheduled between two existing dates, it slots right between them!
+    const orderedAll = orderPlanSittingsChronologically([...existingPlanSits, draftSit]);
+    const insertedSit = orderedAll.find((s) => s.id === newSitId) || draftSit;
 
-    for (const s of planSits) {
-      await db.treatment_sittings.update(s.id, { total_sittings: nextNum });
-    }
-    await db.treatment_plans.update(plan.id, {
-      total_sittings: nextNum,
-      clinical_status: 'IN_PROGRESS',
-      updated_at: nowIso
+    await db.treatment_sittings.put(insertedSit);
+    await syncEngine.queueChange('treatment_sittings', insertedSit.id, 'INSERT', insertedSit);
+
+    // Re-sequence all sittings of this plan & sync Caller Follow-Ups + Parent Plan
+    const finalOrdered = await resequencePlanSittingsAndSync({
+      planId: plan.id,
+      db,
+      syncEngine
     });
+    const finalInserted = finalOrdered.find((s) => s.id === newSitId) || insertedSit;
 
     await appendCaseTransactionLog(plan.case_file_id, {
       action_type: 'SITTING_ADDED',
-      summary: `Added Sitting #${nextNum} ("${newSit.stage_title}") to Plan ${plan.plan_number}. Deletable before billing/confirmation within 24h.`
+      summary: `Inserted Sitting #${finalInserted.sitting_number} of ${finalOrdered.length} ("${finalInserted.stage_title}"${cleanSchedDate ? `, Scheduled: ${cleanSchedDate}` : ', Unscheduled'}) in chronological order on Plan ${plan.plan_number}.`
     });
 
+    setAddingSittingPlan(null);
     await loadAllClinicalData();
-    showToast(`Added Sitting #${nextNum}! Doctor can delete/edit it before billing or confirmation (within 24h).`, 'success');
+    showToast(
+      cleanSchedDate
+        ? `Inserted as Sitting #${finalInserted.sitting_number} of ${finalOrdered.length} (${formatDate(cleanSchedDate)}) in chronological date order!`
+        : `Added Sitting #${finalInserted.sitting_number} (Unscheduled — assign date anytime).`,
+      'success'
+    );
   };
 
   // Delete a Sitting (Allowed for Doctor ONLY before Billing, before Confirmation, and within 24h; Admin Override if unbilled)
@@ -972,7 +1395,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     } else {
       const confirmed = await showConfirmPopup({
         title: `Delete Sitting #${sit.sitting_number} Before Billing?`,
-        message: `Remove "${sit.stage_title}" from Plan ${plan.plan_number}? Remaining sittings will re-sequence automatically and this deletion will be logged with Date & Time.`,
+        message: `Remove "${sit.stage_title}" from Plan ${plan.plan_number}? Remaining sittings will re-sequence chronologically and this deletion will be logged with Date & Time.`,
         confirmText: 'Delete Sitting',
         cancelText: 'Keep Sitting',
         variant: 'danger'
@@ -983,29 +1406,28 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     await db.treatment_sittings.delete(sit.id);
     await syncEngine.queueChange('treatment_sittings', sit.id, 'DELETE', { id: sit.id });
 
-    // Re-number remaining sittings cleanly
-    const remaining = sittings
-      .filter((s) => s.treatment_plan_id === plan.id && s.id !== sit.id)
-      .sort((a, b) => a.sitting_number - b.sitting_number);
+    // Also delete any pending follow-up tied to the deleted sitting
+    const sitFups = await db.follow_ups.where('treatment_plan_id').equals(plan.id).toArray();
+    for (const f of sitFups) {
+      if (f.sitting_id === sit.id) {
+        await db.follow_ups.delete(f.id);
+        await syncEngine.queueChange('follow_ups', f.id, 'DELETE', { id: f.id });
+      }
+    }
 
-    const newTotal = remaining.length;
-    const newDone = remaining.filter((s) => s.status === 'COMPLETED').length;
+    const reordered = await resequencePlanSittingsAndSync({
+      planId: plan.id,
+      db,
+      syncEngine
+    });
 
-    for (let i = 0; i < remaining.length; i++) {
-      const s = remaining[i];
-      const updatedNum = i + 1;
-      await db.treatment_sittings.update(s.id, {
-        sitting_number: updatedNum,
-        total_sittings: newTotal,
+    if (reordered.length === 0) {
+      await db.treatment_plans.update(plan.id, {
+        total_sittings: 0,
+        completed_sittings: 0,
         updated_at: new Date().toISOString()
       });
     }
-
-    await db.treatment_plans.update(plan.id, {
-      total_sittings: newTotal,
-      completed_sittings: newDone,
-      updated_at: new Date().toISOString()
-    });
 
     await appendCaseTransactionLog(plan.case_file_id, {
       action_type: adminReason ? 'ADMIN_OVERRIDE_SITTING_DELETED' : 'SITTING_DELETED',
@@ -1013,7 +1435,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
       reason: adminReason || null,
       changes: [
         { field: 'deleted_sitting', before: `#${sit.sitting_number} — ${sit.stage_title} (${sit.status})`, after: 'DELETED' },
-        { field: 'plan.total_sittings', before: plan.total_sittings, after: newTotal }
+        { field: 'plan.total_sittings', before: plan.total_sittings, after: reordered.length }
       ]
     });
 
@@ -1021,7 +1443,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
       setEditingSitting(null);
     }
     await loadAllClinicalData();
-    showToast(`Sitting #${sit.sitting_number} deleted & logged in Transaction History.`, 'info');
+    showToast(`Sitting #${sit.sitting_number} deleted & remaining sittings re-sequenced.`, 'info');
   };
 
   // Admin: Open / Unlock a Locked Sitting for Doctor Modifications
@@ -1100,10 +1522,18 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
   const handleOpenSittingModal = (sit) => {
     const today = new Date().toISOString().split('T')[0];
     const defaultNext = new Date(Date.now() + 86400000 * (sit.specialty === 'ORTHO' ? 28 : 7)).toISOString().split('T')[0];
+    const planSits = sittings.filter((s) => s.treatment_plan_id === sit.treatment_plan_id);
+    const completionCheck = validateSittingCompletionOrder(sit, planSits);
+
     setEditingSitting(sit);
     setSitStageTitle(sit.stage_title || '');
-    setSitStatus(sit.status === 'PENDING' ? 'IN_PROGRESS' : sit.status);
-    setSitScheduledDate(sit.scheduled_date || today);
+    // Only auto-promote PENDING -> IN_PROGRESS if this sitting has no unfinished previous sitting!
+    setSitStatus(
+      sit.status === 'PENDING' && completionCheck.canComplete
+        ? 'IN_PROGRESS'
+        : sit.status
+    );
+    setSitScheduledDate(sit.scheduled_date || '');
     setSitCompletedDate(sit.completed_date || today);
     setSitClinicalNotes(sit.doctor_clinical_notes || '');
     setSitNextDate(sit.next_sitting_date || defaultNext);
@@ -1111,7 +1541,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     setSitAdminOverrideReason('');
   };
 
-  // Save Doctor Sitting Progress OR Confirm & Complete Procedure (Locks Sitting)
+  // Save Doctor Sitting Progress OR Confirm & Complete Procedure (Locks Sitting & Enforces Chronological Sequence)
   const handleSaveSittingUpdate = async (e, confirmAndLock = false) => {
     if (e) e.preventDefault();
     if (!editingSitting) return;
@@ -1133,14 +1563,42 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     const today = nowIso.split('T')[0];
     const finalStatus = confirmAndLock ? 'COMPLETED' : sitStatus;
     const isNowCompletedOrConfirmed = confirmAndLock || finalStatus === 'COMPLETED';
+    const cleanSchedDate = sitScheduledDate ? String(sitScheduledDate).trim() : null;
+    const cleanCompDate = sitCompletedDate ? String(sitCompletedDate).trim() : today;
+
+    // STRICT CLINICAL VALIDATION: Block completing any sitting while an earlier/previous-dated sitting is unfinished!
+    if (isNowCompletedOrConfirmed && editingSitting.status !== 'COMPLETED') {
+      const currentPlanSits = await db.treatment_sittings
+        .where('treatment_plan_id')
+        .equals(editingSitting.treatment_plan_id)
+        .toArray();
+      const completionGuard = validateSittingCompletionOrder(
+        editingSitting,
+        currentPlanSits,
+        cleanSchedDate,
+        cleanCompDate
+      );
+      if (!completionGuard.canComplete) {
+        showToast(completionGuard.reason, 'error', 6500);
+        return;
+      }
+    }
+
+    const resolvedStatus =
+      !isNowCompletedOrConfirmed && finalStatus === 'PENDING' && cleanSchedDate
+        ? 'SCHEDULED'
+        : finalStatus;
 
     // Build field-by-field Before -> After diff for Transaction Log
     const fieldDiffs = [];
     if ((editingSitting.stage_title || '') !== sitStageTitle.trim()) {
       fieldDiffs.push({ field: 'stage_title', before: editingSitting.stage_title, after: sitStageTitle.trim() });
     }
-    if (editingSitting.status !== finalStatus) {
-      fieldDiffs.push({ field: 'status', before: editingSitting.status, after: finalStatus });
+    if (editingSitting.status !== resolvedStatus) {
+      fieldDiffs.push({ field: 'status', before: editingSitting.status, after: resolvedStatus });
+    }
+    if ((editingSitting.scheduled_date || '') !== (cleanSchedDate || '')) {
+      fieldDiffs.push({ field: 'scheduled_date', before: editingSitting.scheduled_date || 'Unscheduled', after: cleanSchedDate || 'Unscheduled' });
     }
     if ((editingSitting.doctor_clinical_notes || '') !== sitClinicalNotes.trim()) {
       fieldDiffs.push({ field: 'doctor_clinical_notes', before: editingSitting.doctor_clinical_notes || '(empty)', after: sitClinicalNotes.trim() });
@@ -1152,9 +1610,9 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     const updatedSit = {
       ...editingSitting,
       stage_title: sitStageTitle.trim(),
-      status: finalStatus,
-      scheduled_date: sitScheduledDate || null,
-      completed_date: isNowCompletedOrConfirmed ? (sitCompletedDate || today) : null,
+      status: resolvedStatus,
+      scheduled_date: cleanSchedDate || (isNowCompletedOrConfirmed ? cleanCompDate : null),
+      completed_date: isNowCompletedOrConfirmed ? cleanCompDate : null,
       doctor_clinical_notes: sitClinicalNotes.trim(),
       next_sitting_date: sitNextDate || null,
       planned_installment: Number(sitInstallment || 0),
@@ -1162,7 +1620,6 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
       clinical_logged_at: editingSitting.clinical_logged_at || nowIso,
       process_confirmed: isNowCompletedOrConfirmed ? true : Boolean(editingSitting.process_confirmed),
       confirmed_at: isNowCompletedOrConfirmed ? (editingSitting.confirmed_at || nowIso) : editingSitting.confirmed_at || null,
-      // Re-lock automatically if doctor confirms completion after an Admin unlock
       admin_unlocked_for_doctor: confirmAndLock ? false : editingSitting.admin_unlocked_for_doctor,
       updated_at: nowIso
     };
@@ -1170,62 +1627,67 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     await db.treatment_sittings.put(updatedSit);
     await syncEngine.queueChange('treatment_sittings', updatedSit.id, 'UPDATE', updatedSit);
 
-    // Recalculate completed sittings on parent plan
-    const allPlanSits = await db.treatment_sittings
-      .where('treatment_plan_id')
-      .equals(editingSitting.treatment_plan_id)
-      .toArray();
-    const doneCount = allPlanSits.filter((s) => s.status === 'COMPLETED').length;
-    const totalCount = allPlanSits.length;
-    const allFinished = doneCount >= totalCount && totalCount > 0;
-
-    await db.treatment_plans.update(editingSitting.treatment_plan_id, {
-      completed_sittings: doneCount,
-      clinical_status: allFinished ? 'COMPLETED' : doneCount > 0 ? 'IN_PROGRESS' : 'NOT_STARTED',
-      updated_at: nowIso
+    // Re-sequence all sittings chronologically so any date moved between two existing sittings goes right between them!
+    let orderedPlanSits = await resequencePlanSittingsAndSync({
+      planId: editingSitting.treatment_plan_id,
+      db,
+      syncEngine
     });
+    const savedOrderedSit = orderedPlanSits.find((s) => s.id === updatedSit.id) || updatedSit;
 
-    if (allFinished) {
+    // If completed and Next Recall Date was specified, populate next unscheduled sitting (if blank) and re-sync!
+    if (isNowCompletedOrConfirmed && sitNextDate) {
+      const nextSit = orderedPlanSits.find((s) => s.sitting_number === savedOrderedSit.sitting_number + 1);
+      if (nextSit && nextSit.status !== 'COMPLETED' && !nextSit.scheduled_date) {
+        await db.treatment_sittings.update(nextSit.id, {
+          scheduled_date: sitNextDate,
+          status: 'SCHEDULED',
+          updated_at: nowIso
+        });
+        orderedPlanSits = await resequencePlanSittingsAndSync({
+          planId: editingSitting.treatment_plan_id,
+          db,
+          syncEngine
+        });
+      } else if (!nextSit) {
+        // Post-treatment review follow-up after final sitting
+        const fupId = `fup-review-${editingSitting.treatment_plan_id}`;
+        const fupRecord = {
+          id: fupId,
+          patient_id: editingSitting.patient_id,
+          case_file_id: editingSitting.case_file_id,
+          treatment_plan_id: editingSitting.treatment_plan_id,
+          sitting_id: savedOrderedSit.id,
+          doctor_id: editingSitting.doctor_id,
+          branch_id: editingSitting.branch_id,
+          specialty: editingSitting.specialty,
+          due_date: sitNextDate,
+          next_call_date: sitNextDate,
+          next_call_time: '10:00',
+          reason: `Post-Treatment Review after ${savedOrderedSit.stage_title}`,
+          status: 'PENDING',
+          call_outcome: 'NOT_CALLED',
+          doctor_notes: sitClinicalNotes.trim() || 'Post-treatment clinical review scheduled by doctor.',
+          reception_notes: '',
+          updated_at: nowIso
+        };
+        await db.follow_ups.put(fupRecord);
+        await syncEngine.queueChange('follow_ups', fupId, 'INSERT', fupRecord);
+      }
+    }
+
+    const doneCount = orderedPlanSits.filter((s) => s.status === 'COMPLETED').length;
+    if (orderedPlanSits.length > 0 && doneCount >= orderedPlanSits.length) {
       await db.case_files.update(editingSitting.case_file_id, {
         status: 'COMPLETED',
         updated_at: nowIso
       });
     }
 
-    // Auto-create Follow-Up when completed
-    if (isNowCompletedOrConfirmed && sitNextDate) {
-      const nextSit = allPlanSits.find((s) => s.sitting_number === editingSitting.sitting_number + 1);
-      if (nextSit && nextSit.status === 'PENDING') {
-        await db.treatment_sittings.update(nextSit.id, {
-          scheduled_date: sitNextDate,
-          status: 'SCHEDULED',
-          updated_at: nowIso
-        });
-      }
-
-      const fupId = `fup-next-${editingSitting.treatment_plan_id}-${editingSitting.sitting_number + 1}`;
-      const fupRecord = {
-        id: fupId,
-        patient_id: editingSitting.patient_id,
-        case_file_id: editingSitting.case_file_id,
-        treatment_plan_id: editingSitting.treatment_plan_id,
-        sitting_id: nextSit ? nextSit.id : editingSitting.id,
-        doctor_id: editingSitting.doctor_id,
-        branch_id: editingSitting.branch_id,
-        specialty: editingSitting.specialty,
-        due_date: sitNextDate,
-        reason: nextSit
-          ? `Next Sitting Due: ${nextSit.stage_title}`
-          : `Post-Treatment Review after ${updatedSit.stage_title}`,
-        status: 'PENDING',
-        call_outcome: 'NOT_CALLED',
-        doctor_notes: sitClinicalNotes.trim() || 'Scheduled by doctor upon completing previous sitting.',
-        reception_notes: '',
-        updated_at: nowIso
-      };
-      await db.follow_ups.put(fupRecord);
-      await syncEngine.queueChange('follow_ups', fupId, 'INSERT', fupRecord);
-    }
+    const movedPositionNote =
+      savedOrderedSit.sitting_number !== editingSitting.sitting_number
+        ? ` (Re-sequenced chronologically from #${editingSitting.sitting_number} to #${savedOrderedSit.sitting_number})`
+        : '';
 
     const logType = lockInfo.isLockedForDoctor && isAdminUser
       ? 'ADMIN_OVERRIDE_EDIT'
@@ -1238,8 +1700,8 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     await appendCaseTransactionLog(editingSitting.case_file_id, {
       action_type: logType,
       summary: isNowCompletedOrConfirmed
-        ? `Confirmed & Completed Sitting #${updatedSit.sitting_number} ("${updatedSit.stage_title}") — Sitting is now LOCKED.`
-        : `Updated Sitting #${updatedSit.sitting_number} ("${updatedSit.stage_title}") [${finalStatus}].`,
+        ? `Confirmed & Completed Sitting #${savedOrderedSit.sitting_number} ("${savedOrderedSit.stage_title}")${movedPositionNote} — Sitting is now LOCKED.`
+        : `Updated Sitting #${savedOrderedSit.sitting_number} ("${savedOrderedSit.stage_title}") [${resolvedStatus}]${movedPositionNote}.`,
       reason: sitAdminOverrideReason.trim() || (lockInfo.isAdminUnlocked ? editingSitting.unlock_reason : null),
       changes: fieldDiffs
     });
@@ -1248,8 +1710,10 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     await loadAllClinicalData();
     showToast(
       isNowCompletedOrConfirmed
-        ? `Sitting #${updatedSit.sitting_number} Confirmed, Completed & Locked!`
-        : `Sitting #${updatedSit.sitting_number} progress saved (auto-locks after 24h or upon confirmation/billing).`,
+        ? `Sitting #${savedOrderedSit.sitting_number} Confirmed, Completed & Locked!`
+        : savedOrderedSit.sitting_number !== editingSitting.sitting_number
+          ? `Sitting scheduled on ${formatDate(cleanSchedDate)} & automatically placed at Sitting #${savedOrderedSit.sitting_number}!`
+          : `Sitting #${savedOrderedSit.sitting_number} progress saved.`,
       'success'
     );
   };
@@ -1268,7 +1732,28 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     const colId = `col-${Date.now()}`;
     const nowIso = new Date().toISOString();
     const today = nowIso.split('T')[0];
-    const specificSitId = collectSittingId && collectSittingId !== 'ALL_COMPLETED' ? collectSittingId : null;
+    const isPlanAdvanceOnly = collectSittingId === 'PLAN_ADVANCE';
+    const specificSitId =
+      collectSittingId && collectSittingId !== 'ALL_COMPLETED' && collectSittingId !== 'PLAN_ADVANCE'
+        ? collectSittingId
+        : null;
+
+    // Guard against completing & locking a specific sitting out of sequential/date order!
+    const planSits = sittings.filter((s) => s.treatment_plan_id === collectTargetPlan.id);
+    if (specificSitId) {
+      const targetSitObj = planSits.find((s) => s.id === specificSitId);
+      if (targetSitObj && targetSitObj.status !== 'COMPLETED') {
+        const check = validateSittingCompletionOrder(targetSitObj, planSits);
+        if (!check.canComplete) {
+          showToast(
+            `${check.reason} Choose "Plan Advance / Installment (No Sitting Lock)" if collecting an advance payment.`,
+            'error',
+            6500
+          );
+          return;
+        }
+      }
+    }
 
     const colRecord = {
       id: colId,
@@ -1305,22 +1790,23 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
     });
 
     // Mark target sitting (or all completed sittings of this plan) as Billed & Locked!
-    const planSits = sittings.filter((s) => s.treatment_plan_id === collectTargetPlan.id);
     const lockedLabels = [];
-    for (const ps of planSits) {
-      if (specificSitId ? ps.id === specificSitId : ps.status === 'COMPLETED') {
-        await db.treatment_sittings.update(ps.id, {
-          status: 'COMPLETED',
-          completed_date: ps.completed_date || today,
-          process_confirmed: true,
-          confirmed_at: ps.confirmed_at || nowIso,
-          is_billed: true,
-          billed_at: nowIso,
-          billed_receipt_no: receiptNo,
-          admin_unlocked_for_doctor: false,
-          updated_at: nowIso
-        });
-        lockedLabels.push(`Sitting #${ps.sitting_number}`);
+    if (!isPlanAdvanceOnly) {
+      for (const ps of planSits) {
+        if (specificSitId ? ps.id === specificSitId : ps.status === 'COMPLETED') {
+          await db.treatment_sittings.update(ps.id, {
+            status: 'COMPLETED',
+            completed_date: ps.completed_date || today,
+            process_confirmed: true,
+            confirmed_at: ps.confirmed_at || nowIso,
+            is_billed: true,
+            billed_at: nowIso,
+            billed_receipt_no: receiptNo,
+            admin_unlocked_for_doctor: false,
+            updated_at: nowIso
+          });
+          lockedLabels.push(`Sitting #${ps.sitting_number}`);
+        }
       }
     }
 
@@ -1357,192 +1843,569 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
   const editingLockState = editingSitting
     ? evaluateSittingLock(editingSitting, editingSittingPlan, collections)
     : null;
+  const editingPlanSittings = useMemo(
+    () =>
+      editingSitting
+        ? orderPlanSittingsChronologically(
+            sittings.filter((s) => s.treatment_plan_id === editingSitting.treatment_plan_id)
+          )
+        : [],
+    [editingSitting, sittings]
+  );
+  const editingCompletionCheck = useMemo(
+    () =>
+      editingSitting
+        ? validateSittingCompletionOrder(
+            editingSitting,
+            editingPlanSittings,
+            sitScheduledDate,
+            sitCompletedDate
+          )
+        : null,
+    [editingSitting, editingPlanSittings, sitScheduledDate, sitCompletedDate]
+  );
+
+  const addSittingPreview = useMemo(() => {
+    if (!addingSittingPlan) return null;
+    const existing = orderPlanSittingsChronologically(
+      sittings.filter((s) => s.treatment_plan_id === addingSittingPlan.id)
+    );
+    return previewInsertedSittingPosition(existing, newSitScheduledDate);
+  }, [addingSittingPlan, sittings, newSitScheduledDate]);
 
   return (
     <div className="space-y-4">
-      {/* Top Action & Specialty Bar */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => setSpecialtyFilter('ALL')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
-              specialtyFilter === 'ALL'
-                ? 'bg-[#0a2540] text-white shadow-xs'
-                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            All Cases ({caseFiles.length})
-          </button>
-          <button
-            onClick={() => setSpecialtyFilter('DENTAL')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
-              specialtyFilter === 'DENTAL'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900'
-            }`}
-          >
-            🦷 Dental / RCT / Implants ({caseFiles.filter((c) => c.specialty !== 'ORTHO').length})
-          </button>
-          <button
-            onClick={() => setSpecialtyFilter('ORTHO')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
-              specialtyFilter === 'ORTHO'
-                ? 'bg-orange-600 text-white shadow-xs'
-                : 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-900'
-            }`}
-          >
-            😁 Orthodontics Multi-Sitting ({caseFiles.filter((c) => c.specialty === 'ORTHO').length})
-          </button>
-          <span
-            title="Dermatology workflow is scheduled for Phase 2 implementation"
-            className="px-3 py-2 rounded-xl text-xs font-bold bg-purple-50 dark:bg-purple-950/30 text-purple-600 dark:text-purple-300 border border-dashed border-purple-300 dark:border-purple-800 select-none"
-          >
-            ✨ Derma (Phase 2)
-          </span>
-        </div>
+      {!activePatient ? (
+        /* =====================================================================
+           MODE 1: ALL PATIENT CASE FILES DIRECTORY (SELECT A PATIENT CASE FILE)
+           ===================================================================== */
+        <>
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
+            {/* Doctor Assigned Scope Row when logged in as a Doctor */}
+            {loggedInDoctorRecord && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-extrabold uppercase text-slate-500">
+                    Doctor View ({loggedInDoctorRecord.name}):
+                  </span>
+                  {[
+                    { id: 'MY_CASES', label: '👨‍⚕️ My Assigned Patients' },
+                    { id: 'OTHER_DOCTORS', label: '👥 Other Doctors' },
+                    { id: 'ALL_CASES', label: '🌐 All Clinic Patients' }
+                  ].map((sc) => (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      onClick={() => setDoctorCaseScope(sc.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer border ${
+                        doctorCaseScope === sc.id
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {sc.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setOnlyTodayScheduledCases((v) => !v)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer border ${
+                      onlyTodayScheduledCases
+                        ? 'bg-[#1C8DCD] text-white border-[#1C8DCD]'
+                        : 'bg-sky-50 dark:bg-sky-950/40 text-sky-800 dark:text-sky-300 border-sky-200 dark:border-sky-800'
+                    }`}
+                  >
+                    📅 Today's Scheduled Only
+                  </button>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  Typing in Search automatically searches across all clinic patients
+                </span>
+              </div>
+            )}
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 sm:w-64">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search patient, CPR, case #..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium outline-none focus:border-orange-500"
-            />
-          </div>
-          <button
-            onClick={() => handleOpenCaseModal(null)}
-            className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#0a2540] to-[#163a5f] hover:from-orange-600 hover:to-orange-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Open New Case File</span>
-          </button>
-        </div>
-      </div>
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setSpecialtyFilter('ALL')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  specialtyFilter === 'ALL'
+                    ? 'bg-[#0a2540] text-white shadow-xs'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                All Cases ({caseFiles.length})
+              </button>
+              <button
+                onClick={() => setSpecialtyFilter('DENTAL')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  specialtyFilter === 'DENTAL'
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-900'
+                }`}
+              >
+                🦷 Dental / RCT / Implants ({caseFiles.filter((c) => c.specialty !== 'ORTHO').length})
+              </button>
+              <button
+                onClick={() => setSpecialtyFilter('ORTHO')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                  specialtyFilter === 'ORTHO'
+                    ? 'bg-orange-600 text-white shadow-xs'
+                    : 'bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-900'
+                }`}
+              >
+                😁 Orthodontics Multi-Sitting ({caseFiles.filter((c) => c.specialty === 'ORTHO').length})
+              </button>
+              <button
+                onClick={() => setSpecialtyFilter('UNSCHEDULED_PLANS')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 ${
+                  specialtyFilter === 'UNSCHEDULED_PLANS'
+                    ? 'bg-rose-600 text-white shadow-xs'
+                    : unscheduledPlanItems.length > 0
+                      ? 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>Unscheduled Plans — Action Required ({unscheduledPlanItems.length})</span>
+              </button>
+              <button
+                onClick={() => setActiveTab('services')}
+                className="px-3 py-2 rounded-xl text-xs font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                title="Add, Edit or Disable Master Treatment Plans & Pricing"
+              >
+                ⚙ Master Plans & Pricing
+              </button>
+            </div>
 
-      {/* Main Master-Detail Split Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* LEFT SIDEBAR: CASE FILES LIST */}
-        <div className="lg:col-span-3 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5 max-h-[85vh] overflow-y-auto">
-          <div className="px-1 pb-2 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-              Patient Case Files ({filteredCases.length})
-            </span>
-          </div>
-
-          {filteredCases.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500 space-y-2">
-              <Stethoscope className="w-8 h-8 text-slate-400 mx-auto" />
-              <p>No case files match this filter.</p>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 sm:w-64">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search patient, CPR, case #..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium outline-none focus:border-orange-500"
+                />
+              </div>
               <button
                 onClick={() => handleOpenCaseModal(null)}
-                className="text-orange-600 font-bold underline cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#0a2540] to-[#163a5f] hover:from-orange-600 hover:to-orange-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition cursor-pointer"
               >
-                + Open First Case File
+                <Plus className="w-4 h-4" />
+                <span>Open New Case File</span>
+              </button>
+            </div>
+            </div>
+          </div>
+
+          {/* ADMIN & DOCTOR ALERT BANNER WHEN UNSCHEDULED TREATMENT PLANS EXIST */}
+          {unscheduledPlanItems.length > 0 && specialtyFilter !== 'UNSCHEDULED_PLANS' && (
+            <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-xs sm:text-sm font-black text-amber-950 dark:text-amber-200">
+                    {unscheduledPlanItems.length} Assigned Treatment Plan{unscheduledPlanItems.length > 1 ? 's' : ''} Have Unscheduled Sittings — Doctor / Admin Action Needed
+                  </h4>
+                  <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5">
+                    {unscheduledPlanItems.reduce((sum, i) => sum + i.unscheduledCount, 0)} sitting(s) are currently lying without due dates. Specify sitting dates so the Receptionist / Caller can follow up on time.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setSpecialtyFilter('UNSCHEDULED_PLANS')}
+                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-extrabold shrink-0 cursor-pointer"
+              >
+                Review & Specify Dates ({unscheduledPlanItems.length})
+              </button>
+            </div>
+          )}
+
+          {specialtyFilter === 'UNSCHEDULED_PLANS' ? (
+            /* ===============================================================
+               ADMIN & DOCTOR ACTION LIST: UNSCHEDULED TREATMENT PLANS
+               =============================================================== */
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-rose-200 dark:border-rose-900/70 shadow-xs overflow-hidden">
+              <div className="p-4 bg-rose-50/70 dark:bg-rose-950/30 border-b border-rose-200 dark:border-rose-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-rose-600 text-white">
+                    DOCTOR & ADMIN ACTION LIST
+                  </span>
+                  <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white mt-1">
+                    Unscheduled Treatment Plans — Sitting Dates Not Specified ({visibleUnscheduledPlans.length})
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Assign due dates for remaining sittings so the Caller / Receptionist knows when each stage of the Treatment Plan is due.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {currentUser?.doctor_id && (
+                    <>
+                      <button
+                        onClick={() => setUnscheduledDoctorFilter('ALL')}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                          unscheduledDoctorFilter === 'ALL'
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        All Branch Plans ({unscheduledPlanItems.length})
+                      </button>
+                      <button
+                        onClick={() => setUnscheduledDoctorFilter('MINE')}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                          unscheduledDoctorFilter === 'MINE'
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        My Plans Only
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {visibleUnscheduledPlans.length === 0 ? (
+                <div className="p-10 text-center space-y-2">
+                  <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
+                  <p className="text-sm font-black text-slate-800 dark:text-white">
+                    All Active Treatment Plans Have Scheduled Sitting Dates!
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Zero treatment plans are waiting without a schedule.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-black uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                        <th className="py-3 px-4">Patient & File</th>
+                        <th className="py-3 px-4">Assigned Doctor</th>
+                        <th className="py-3 px-4">Treatment Plan & Missing Schedule</th>
+                        <th className="py-3 px-4">Waiting</th>
+                        <th className="py-3 px-4">Plan Balance</th>
+                        <th className="py-3 px-4 text-right">Action Required</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                      {visibleUnscheduledPlans.map((item) => (
+                        <tr key={item.plan.id} className="hover:bg-rose-50/30 dark:hover:bg-slate-800/50">
+                          <td className="py-3.5 px-4">
+                            <div className="font-extrabold text-slate-900 dark:text-white">
+                              {item.patient?.full_name_en || 'Patient'}
+                            </div>
+                            <div className="text-[11px] text-slate-500 font-mono">
+                              {item.patient?.file_number || '-'} • {item.patient?.phone || '-'}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase mr-1.5 ${
+                              item.plan.specialty === 'ORTHO'
+                                ? 'bg-orange-100 text-orange-800'
+                                : 'bg-blue-100 text-blue-800'
+                            }`}>
+                              {item.plan.specialty}
+                            </span>
+                            <div className="font-bold text-slate-700 dark:text-slate-300 mt-1">
+                              {item.doctorName}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-black text-blue-700 dark:text-blue-400">
+                                {item.plan.plan_number}
+                              </span>
+                              <span className="font-extrabold text-slate-900 dark:text-white">
+                                {item.plan.title}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 text-[10px] font-black">
+                                ⚠ {item.unscheduledCount} of {item.totalSittings} Sittings Unscheduled
+                              </span>
+                              {item.isSuggestedOnly && (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                  Suggested — Not Yet Approved
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
+                              {item.daysWaiting === 0 ? 'Today' : `${item.daysWaiting}d without schedule`}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 font-mono font-black text-rose-600 dark:text-rose-400">
+                            {formatCurrency(item.plan.balance_amount)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => handleOpenEditPlan(item.plan)}
+                                className="px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer shadow-2xs"
+                              >
+                                <Calendar className="w-3.5 h-3.5" />
+                                <span>Specify Sitting Dates</span>
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setFocusedPatientIdOverride(item.plan.patient_id);
+                                  setSelectedCaseId(item.plan.case_file_id);
+                                  setCaseWorkspaceTab('PLANS');
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 text-[11px] font-bold cursor-pointer"
+                              >
+                                Case File
+                              </button>
+                              <button
+                                onClick={() => handleToggleDisablePlan(item.plan)}
+                                className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-100 text-slate-600 hover:text-rose-700 text-[11px] font-bold cursor-pointer"
+                                title="Disable this Treatment Plan"
+                              >
+                                Disable
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ) : filteredCases.length === 0 ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-12 text-center text-xs text-slate-500 space-y-3">
+              <Stethoscope className="w-10 h-10 text-slate-400 mx-auto" />
+              <p className="text-sm font-bold text-slate-700 dark:text-slate-300">No case files match this filter.</p>
+              <button
+                onClick={() => handleOpenCaseModal(null)}
+                className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-extrabold cursor-pointer"
+              >
+                + Open New Case File
               </button>
             </div>
           ) : (
-            filteredCases.map((cf) => {
-              const pt = patientsMap[cf.patient_id];
-              const isSelected = activeCase?.id === cf.id;
-              const cfPlans = treatmentPlans.filter((p) => p.case_file_id === cf.id);
-              const totalSits = cfPlans.reduce((s, p) => s + Number(p.total_sittings || 0), 0);
-              const doneSits = cfPlans.reduce((s, p) => s + Number(p.completed_sittings || 0), 0);
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+              {filteredCases.map((cf) => {
+                const pt = patientsMap[cf.patient_id];
+                const cfPlans = treatmentPlans.filter((p) => p.case_file_id === cf.id);
+                const totalSits = cfPlans.reduce((s, p) => s + Number(p.total_sittings || 0), 0);
+                const doneSits = cfPlans.reduce((s, p) => s + Number(p.completed_sittings || 0), 0);
 
-              return (
-                <div
-                  key={cf.id}
-                  onClick={() => setSelectedCaseId(cf.id)}
-                  className={`p-3 rounded-2xl border transition cursor-pointer ${
-                    isSelected
-                      ? 'bg-blue-50/80 dark:bg-slate-800 border-orange-500 ring-2 ring-orange-500/20'
-                      : 'bg-slate-50/60 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 hover:border-slate-300'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
-                      cf.specialty === 'ORTHO'
-                        ? 'bg-orange-100 text-orange-800 dark:bg-orange-950/70 dark:text-orange-300'
-                        : 'bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300'
-                    }`}>
-                      {cf.specialty === 'ORTHO' ? '😁 ORTHO' : '🦷 DENTAL'}
-                    </span>
-                    <span className="font-mono text-[10px] font-bold text-slate-500">{cf.case_number}</span>
+                return (
+                  <div
+                    key={cf.id}
+                    onClick={() => {
+                      setFocusedPatientIdOverride(cf.patient_id);
+                      setSelectedCaseId(cf.id);
+                    }}
+                    className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 hover:border-[#1C8DCD] hover:shadow-md transition cursor-pointer flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                          cf.specialty === 'ORTHO'
+                            ? 'bg-orange-100 text-orange-800 dark:bg-orange-950/70 dark:text-orange-300'
+                            : 'bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300'
+                        }`}>
+                          {cf.specialty === 'ORTHO' ? '😁 ORTHO' : '🦷 DENTAL'}
+                        </span>
+                        <span className="font-mono text-[10px] font-bold text-slate-500">{cf.case_number}</span>
+                      </div>
+
+                      <div className="flex items-start gap-2.5 mt-2.5">
+                        <img
+                          src={pt?.photo_base64 || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&auto=format&fit=crop&q=80'}
+                          alt={pt?.full_name_en || 'Patient'}
+                          className="w-11 h-11 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shadow-2xs shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
+                              {pt?.full_name_en || 'Patient'}
+                            </span>
+                            {pt && <GenderBadge gender={resolvePersonGender(pt)} size="xs" compact={true} />}
+                          </div>
+                          <div className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 truncate">
+                            File: {pt?.file_number || '-'} • CPR: {pt?.cpr_number || '-'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 mt-2">
+                        {cf.chief_complaint}
+                      </p>
+                    </div>
+
+                    <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px]">
+                      <span className="text-slate-500 font-medium truncate">{cf.doctor_name}</span>
+                      <span className="font-bold text-orange-600 dark:text-orange-400 shrink-0 flex items-center gap-1">
+                        <span>{doneSits}/{totalSits} Sittings</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                    <span className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
-                      {pt?.full_name_en || 'Patient'}
-                    </span>
-                    {pt && <GenderBadge gender={resolvePersonGender(pt)} size="xs" compact={true} />}
-                  </div>
-                  <div className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
-                    File: {pt?.file_number || '-'} • CPR: {pt?.cpr_number || '-'}
-                  </div>
-
-                  <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 mt-1">
-                    {cf.chief_complaint}
-                  </p>
-
-                  <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between text-[11px]">
-                    <span className="text-slate-500 font-medium truncate">{cf.doctor_name}</span>
-                    <span className="font-bold text-orange-600 dark:text-orange-400 shrink-0">
-                      {doneSits}/{totalSits} Sittings
-                    </span>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        {/* RIGHT WORKSPACE: CASE HEADER + 3D/ANATOMICAL DENTAL CHART + MULTI-SITTING LOCK TRACKER + TRANSACTION LOG */}
-        <div className="lg:col-span-9 space-y-4">
-          {!activeCase ? (
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-10 text-center">
-              <p className="text-sm text-slate-500">Select a patient case file on the left or open a new case file.</p>
+                );
+              })}
             </div>
-          ) : (
-            <>
+          )}
+        </>
+      ) : (
+        /* =====================================================================
+           MODE 2: SINGLE-PATIENT CASE FILE WORKSPACE (NO OTHER PATIENTS SHOWN!)
+           Left Side: Next Appointment + Last Visit Timeline + Payments + Attachments
+           ===================================================================== */
+        <>
+          {/* Single-Patient Top Navigation Bar */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-3.5 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleBackToAllCaseFiles}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-extrabold transition cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>All Case Files</span>
+              </button>
+
+              <span className="px-3 py-1.5 rounded-xl bg-[#1C8DCD]/10 dark:bg-[#1C8DCD]/20 text-[#1C8DCD] dark:text-sky-300 text-xs font-extrabold border border-[#1C8DCD]/25">
+                {activePatient.full_name_en} • {activePatient.file_number}
+              </span>
+
+              {/* Switcher ONLY if THIS SAME PATIENT has multiple Case Files (e.g. Dental + Ortho) */}
+              {samePatientCases.length > 1 && (
+                <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] font-extrabold uppercase text-slate-400">Patient's Cases:</span>
+                  {samePatientCases.map((ownCf) => (
+                    <button
+                      key={ownCf.id}
+                      type="button"
+                      onClick={() => setSelectedCaseId(ownCf.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
+                        activeCase?.id === ownCf.id
+                          ? 'bg-orange-600 text-white shadow-2xs'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200'
+                      }`}
+                    >
+                      {ownCf.specialty === 'ORTHO' ? '😁' : '🦷'} {ownCf.case_number}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleOpenCaseModal(null)}
+              className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#0a2540] to-[#163a5f] hover:from-orange-600 hover:to-orange-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>+ New Case for {activePatient.full_name_en.split(' ')[0]}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* LEFT SIDEBAR: EXCLUSIVELY THIS PATIENT'S NEXT APPT, LAST VISIT TIMELINE, PAYMENT HISTORY & ADDED ATTACHMENTS */}
+            <div className="lg:col-span-3 space-y-3.5">
+              <PatientClinicalSidebar
+                patient={activePatient}
+                refreshKey={sidebarRefreshTick}
+                onUploadClick={() => {
+                  if (activeCase) {
+                    if (caseWorkspaceTab !== 'ALL' && caseWorkspaceTab !== 'VITALS_FILES') {
+                      setCaseWorkspaceTab('VITALS_FILES');
+                    }
+                    setCaseVitalsTrigger({ type: 'UPLOAD', nonce: Date.now() });
+                  } else if (onOpenPatientFile) {
+                    onOpenPatientFile(activePatient.id);
+                  }
+                }}
+                onCollectClick={
+                  activeCasePlans.length > 0
+                    ? () => {
+                        const targetPlan =
+                          activeCasePlans.find((p) => Number(p.balance_amount || 0) > 0) || activeCasePlans[0];
+                        setCollectTargetPlan(targetPlan);
+                        setCollectSittingId('ALL_COMPLETED');
+                        setCollectAmount(String(targetPlan.balance_amount || ''));
+                      }
+                    : null
+                }
+              />
+            </div>
+
+            {/* RIGHT WORKSPACE: CASE HEADER + 3D/ANATOMICAL DENTAL CHART + MULTI-SITTING LOCK TRACKER + TRANSACTION LOG */}
+            <div className="lg:col-span-9 space-y-4">
+              {!activeCase ? (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-10 text-center space-y-3">
+                  <Stethoscope className="w-10 h-10 text-[#1C8DCD] mx-auto" />
+                  <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
+                    No Dental / Ortho Case File Opened Yet for {activePatient.full_name_en}
+                  </h3>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    Open a Dental or Orthodontic Case File to chart procedures on the 3D Odontogram and track multi-sitting treatments.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCaseModal(null)}
+                    className="px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Open First Case File for {activePatient.full_name_en}</span>
+                  </button>
+                </div>
+              ) : (
+                <>
               {/* Case File Header Banner */}
               <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={`px-2.5 py-0.5 rounded-md text-[11px] font-black uppercase ${
-                        activeCase.specialty === 'ORTHO'
-                          ? 'bg-orange-600 text-white'
-                          : 'bg-[#0a2540] text-white'
-                      }`}>
-                        {activeCase.specialty === 'ORTHO' ? '😁 ORTHODONTIC CASE FILE' : '🦷 DENTAL CLINICAL CASE FILE'}
-                      </span>
-                      <span className="font-mono text-xs font-extrabold text-orange-600 dark:text-orange-400">
-                        {activeCase.case_number}
-                      </span>
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
-                        {activeCase.status}
-                      </span>
-                      {activePatient && (
-                        <>
-                          <DepartmentBadge department={patientDepartmentMap[activePatient.id] || activeCase.specialty} size="xs" />
-                          <GenderBadge gender={resolvePersonGender(activePatient)} size="xs" />
-                        </>
-                      )}
-                    </div>
+                  <div className="flex items-start gap-4">
+                    <img
+                      src={activePatient?.photo_base64 || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=160&auto=format&fit=crop&q=80'}
+                      alt={activePatient?.full_name_en || 'Patient'}
+                      className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-slate-200 dark:border-slate-700 shadow-sm shrink-0"
+                    />
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`px-2.5 py-0.5 rounded-md text-[11px] font-black uppercase ${
+                          activeCase.specialty === 'ORTHO'
+                            ? 'bg-orange-600 text-white'
+                            : 'bg-[#0a2540] text-white'
+                        }`}>
+                          {activeCase.specialty === 'ORTHO' ? '😁 ORTHODONTIC CASE FILE' : '🦷 DENTAL CLINICAL CASE FILE'}
+                        </span>
+                        <span className="font-mono text-xs font-extrabold text-orange-600 dark:text-orange-400">
+                          {activeCase.case_number}
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
+                          {activeCase.status}
+                        </span>
+                        {activePatient && (
+                          <>
+                            <DepartmentBadge department={patientDepartmentMap[activePatient.id] || activeCase.specialty} size="xs" />
+                            <GenderBadge gender={resolvePersonGender(activePatient)} size="xs" />
+                          </>
+                        )}
+                      </div>
 
-                    <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white mt-2">
-                      {activePatient?.full_name_en || 'Unknown Patient'}{' '}
-                      {activePatient?.full_name_ar && (
-                        <span className="text-sm font-semibold text-slate-500">({activePatient.full_name_ar})</span>
-                      )}
-                    </h2>
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-400 mt-1">
-                      <span><strong>File:</strong> {activePatient?.file_number}</span>
-                      <span>• <strong>CPR:</strong> {activePatient?.cpr_number || 'N/A'}</span>
-                      <span>• <strong>Phone:</strong> {activePatient?.phone}</span>
-                      <span>• <strong>Lead Doctor:</strong> {activeCase.doctor_name}</span>
+                      <h2 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white mt-2">
+                        {activePatient?.full_name_en || 'Unknown Patient'}{' '}
+                        {activePatient?.full_name_ar && (
+                          <span className="text-sm font-semibold text-slate-500">({activePatient.full_name_ar})</span>
+                        )}
+                      </h2>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-400 mt-1">
+                        <span><strong>File:</strong> {activePatient?.file_number}</span>
+                        <span>• <strong>CPR:</strong> {activePatient?.cpr_number || 'N/A'}</span>
+                        <span>• <strong>Phone:</strong> {activePatient?.phone}</span>
+                        <span>• <strong>Lead Doctor:</strong> {activeCase.doctor_name}</span>
+                      </div>
                     </div>
                   </div>
 
@@ -1676,13 +2539,20 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                 </div>
               </div>
 
-              {/* SECTION 1: FULL PATIENT DENTAL CHART (ORIGINAL ANATOMICAL + 3D VIEW) */}
+              {/* SECTION 1: FULL PATIENT DENTAL CHART (ORIGINAL ANATOMICAL + 3D VIEW + PATIENT IMAGES) */}
               {(caseWorkspaceTab === 'ALL' || caseWorkspaceTab === 'CHART') && (
                 <Dental3DOdontogramChart
                   patient={activePatient}
                   activeCase={activeCase}
                   currentUser={currentUser}
                   isAdminUser={isAdminUser}
+                  patientAttachments={activePatientAttachments}
+                  onTriggerUploadImage={() => {
+                    if (caseWorkspaceTab !== 'ALL') {
+                      setCaseWorkspaceTab('ALL');
+                    }
+                    setCaseVitalsTrigger({ type: 'UPLOAD', nonce: Date.now() });
+                  }}
                   onSavePatientChart={handleSavePatientDentalChart}
                   onToggleAdminChartUnlock={handleToggleAdminChartUnlock}
                   showPromptPopup={showPromptPopup}
@@ -1711,9 +2581,14 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                     </div>
                   ) : (
                     activeCasePlans.map((plan) => {
-                      const planSittings = sittings
-                        .filter((s) => s.treatment_plan_id === plan.id)
-                        .sort((a, b) => a.sitting_number - b.sitting_number);
+                      const planSittings = orderPlanSittingsChronologically(
+                        sittings.filter((s) => s.treatment_plan_id === plan.id)
+                      );
+                      const firstUnfinishedSitting = planSittings.find((s) => s.status !== 'COMPLETED') || null;
+                      const isPlanDisabled = Boolean(plan.is_disabled || plan.clinical_status === 'DISABLED');
+                      const unscheduledSittingCount = planSittings.filter(
+                        (s) => s.status !== 'COMPLETED' && (!s.scheduled_date || !String(s.scheduled_date).trim())
+                      ).length;
                       const pct = plan.total_sittings > 0
                         ? Math.round(((plan.completed_sittings || 0) / plan.total_sittings) * 100)
                         : 0;
@@ -1721,7 +2596,11 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                       return (
                         <div
                           key={plan.id}
-                          className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs"
+                          className={`bg-white dark:bg-slate-900 rounded-2xl border overflow-hidden shadow-xs ${
+                            isPlanDisabled
+                              ? 'border-slate-300 dark:border-slate-700 opacity-70'
+                              : 'border-slate-200 dark:border-slate-800'
+                          }`}
                         >
                           {/* Plan Summary Bar */}
                           <div className="p-5 bg-gradient-to-r from-slate-50 to-white dark:from-slate-800/80 dark:to-slate-900 border-b border-slate-200 dark:border-slate-800">
@@ -1731,25 +2610,64 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                                   <span className="font-mono text-xs font-black text-blue-700 dark:text-blue-400">
                                     {plan.plan_number}
                                   </span>
-                                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                                    plan.approval_status === 'APPROVED'
-                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300'
-                                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300'
-                                  }`}>
-                                    {plan.approval_status === 'APPROVED' ? '✔ APPROVED TREATMENT PLAN' : '⏳ SUGGESTED (AWAITING APPROVAL)'}
-                                  </span>
+                                  {isPlanDisabled ? (
+                                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200 border border-slate-400">
+                                      ⛔ DISABLED PLAN
+                                    </span>
+                                  ) : (
+                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                                      plan.approval_status === 'APPROVED'
+                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300'
+                                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300'
+                                    }`}>
+                                      {plan.approval_status === 'APPROVED' ? '✔ APPROVED TREATMENT PLAN' : '⏳ SUGGESTED (AWAITING APPROVAL)'}
+                                    </span>
+                                  )}
                                   <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-[10px] font-bold">
                                     {plan.total_sittings} Planned Sittings
                                   </span>
+                                  {!isPlanDisabled && unscheduledSittingCount > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenEditPlan(plan)}
+                                      className="px-2.5 py-0.5 rounded-full bg-rose-100 hover:bg-rose-200 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 text-[10px] font-black cursor-pointer"
+                                    >
+                                      ⚠ {unscheduledSittingCount} Unscheduled Sitting{unscheduledSittingCount > 1 ? 's' : ''} — Set Dates
+                                    </button>
+                                  )}
                                 </div>
                                 <h3 className="font-extrabold text-base text-slate-900 dark:text-white mt-1.5">
                                   {plan.title}
                                 </h3>
+                                {isPlanDisabled && plan.disabled_reason && (
+                                  <p className="text-[11px] font-semibold text-rose-600 mt-0.5">
+                                    Disabled Reason: {plan.disabled_reason}
+                                  </p>
+                                )}
                               </div>
 
-                              {/* Approval or Financial Actions */}
+                              {/* Approval, Edit Schedule, Disable or Financial Actions */}
                               <div className="flex flex-wrap items-center gap-2">
-                                {plan.approval_status !== 'APPROVED' ? (
+                                <button
+                                  onClick={() => handleOpenEditPlan(plan)}
+                                  className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                                  title="Edit Plan Pricing, Number of Sittings & Per-Sitting Due Dates"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>Edit Plan & Dates</span>
+                                </button>
+                                <button
+                                  onClick={() => handleToggleDisablePlan(plan)}
+                                  className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1 cursor-pointer border ${
+                                    isPlanDisabled
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-rose-50 hover:text-rose-700'
+                                  }`}
+                                >
+                                  <Power className="w-3.5 h-3.5" />
+                                  <span>{isPlanDisabled ? 'Enable Plan' : 'Disable'}</span>
+                                </button>
+                                {!isPlanDisabled && plan.approval_status !== 'APPROVED' ? (
                                   <button
                                     onClick={() => handleApprovePlan(plan)}
                                     className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm transition cursor-pointer"
@@ -1757,7 +2675,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                                     <CheckCircle2 className="w-4 h-4" />
                                     <span>Approve Plan & Generate {plan.total_sittings} Sittings</span>
                                   </button>
-                                ) : (
+                                ) : !isPlanDisabled ? (
                                   <>
                                     <button
                                       onClick={() => {
@@ -1773,10 +2691,10 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                                     <button
                                       onClick={() => handleAddExtraSitting(plan)}
                                       className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                                      title="Add an extra sitting (deletable before billing within 24h)"
+                                      title="Schedule or insert an additional sitting (automatically placed in chronological date order)"
                                     >
                                       <Plus className="w-3.5 h-3.5" />
-                                      <span>+1 Sitting</span>
+                                      <span>+ Insert Sitting</span>
                                     </button>
                                     <button
                                       onClick={() => setActiveTab('follow_ups')}
@@ -1786,7 +2704,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                                       <span>Follow-ups</span>
                                     </button>
                                   </>
-                                )}
+                                ) : null}
                               </div>
                             </div>
 
@@ -1837,6 +2755,12 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                                   const isDone = sit.status === 'COMPLETED';
                                   const isInProg = sit.status === 'IN_PROGRESS';
                                   const lockState = evaluateSittingLock(sit, plan, collections);
+                                  const isNextToComplete = Boolean(
+                                    !isDone && firstUnfinishedSitting && firstUnfinishedSitting.id === sit.id
+                                  );
+                                  const isBlockedByPrevious = Boolean(
+                                    !isDone && firstUnfinishedSitting && firstUnfinishedSitting.id !== sit.id
+                                  );
 
                                   return (
                                     <div
@@ -1845,7 +2769,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                                       className={`p-3.5 rounded-xl border transition flex flex-col lg:flex-row lg:items-center justify-between gap-3 cursor-pointer ${
                                         isDone
                                           ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/60'
-                                          : isInProg
+                                          : isInProg || isNextToComplete
                                             ? 'bg-orange-50/70 dark:bg-orange-950/30 border-orange-400 ring-1 ring-orange-400/30'
                                             : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-800 hover:border-blue-400'
                                       }`}
@@ -1854,7 +2778,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                                         <div className={`w-8 h-8 rounded-lg font-mono text-xs font-black flex items-center justify-center shrink-0 mt-0.5 ${
                                           isDone
                                             ? 'bg-emerald-600 text-white'
-                                            : isInProg
+                                            : isInProg || isNextToComplete
                                               ? 'bg-orange-500 text-white'
                                               : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
                                         }`}>
@@ -1874,6 +2798,19 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                                             }`}>
                                               {sit.status}
                                             </span>
+                                            {isNextToComplete && (
+                                              <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-200 border border-indigo-300 text-[10px] font-black">
+                                                ▶ Next Eligible to Complete
+                                              </span>
+                                            )}
+                                            {isBlockedByPrevious && firstUnfinishedSitting && (
+                                              <span
+                                                className="px-2 py-0.5 rounded-full bg-amber-100/80 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 text-[10px] font-bold"
+                                                title={`Cannot complete until Sitting #${firstUnfinishedSitting.sitting_number} is finished`}
+                                              >
+                                                ⏳ Complete Sitting #{firstUnfinishedSitting.sitting_number} First
+                                              </span>
+                                            )}
 
                                             {/* Lock / Admin Unlock / 24h Countdown Pill */}
                                             {lockState.isAdminUnlocked ? (
@@ -2096,28 +3033,30 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                   )}
                 </div>
               )}
-            </>
-          )}
-        </div>
-      </div>
+                </>
+              )}
+            </div>
+          </div>
+        </>
+      )}
 
-      {/* MODAL 1: OPEN / EDIT CASE FILE WITH 32-TOOTH FDI CHART */}
+      {/* MODAL 1: OPEN / EDIT CASE FILE WITH 32-TOOTH FDI CHART (WIDE CLINICAL MODAL) */}
       {isCaseModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-3xl w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-3 mb-4 border-b border-slate-100 dark:border-slate-800">
-              <h3 className="font-extrabold text-base sm:text-lg text-slate-900 dark:text-white">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4 sm:p-6">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-5xl w-full p-6 sm:p-8 shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[93vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3.5 mb-5 border-b border-slate-100 dark:border-slate-800">
+              <h3 className="font-extrabold text-base sm:text-xl text-slate-900 dark:text-white">
                 {editingCase ? `Edit Case File ${editingCase.case_number}` : 'Open New Dental / Orthodontic Case File'}
               </h3>
-              <button onClick={() => setIsCaseModalOpen(false)} className="p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer">
+              <button onClick={() => setIsCaseModalOpen(false)} className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveCaseFile} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Patient *</label>
+            <form onSubmit={handleSaveCaseFile} className="space-y-5">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <div className="lg:col-span-7 min-w-0">
+                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1.5">Patient *</label>
                   <SearchablePatientSelect
                     patients={patients}
                     selectedPatientId={casePatientId}
@@ -2126,16 +3065,16 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Specialty Department *</label>
-                  <div className="grid grid-cols-2 gap-2">
+                <div className="lg:col-span-5 min-w-0">
+                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1.5">Specialty Department *</label>
+                  <div className="grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
                       onClick={() => setCaseSpecialty('DENTAL')}
                       className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
                         caseSpecialty === 'DENTAL'
-                          ? 'bg-[#0a2540] text-white border-[#0a2540]'
-                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          ? 'bg-[#1C8DCD] text-white border-[#1C8DCD] shadow-xs'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
                       }`}
                     >
                       🦷 Dental / RCT
@@ -2145,8 +3084,8 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                       onClick={() => setCaseSpecialty('ORTHO')}
                       className={`py-2.5 px-3 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
                         caseSpecialty === 'ORTHO'
-                          ? 'bg-orange-600 text-white border-orange-600'
-                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
+                          : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
                       }`}
                     >
                       😁 Orthodontics
@@ -2155,13 +3094,13 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Attending Doctor *</label>
+              <div className={`grid grid-cols-1 ${caseSpecialty === 'ORTHO' ? 'lg:grid-cols-12' : ''} gap-4`}>
+                <div className={caseSpecialty === 'ORTHO' ? 'lg:col-span-7 min-w-0' : 'w-full min-w-0'}>
+                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1.5">Attending Doctor *</label>
                   <select
                     value={caseDoctorId}
                     onChange={(e) => setCaseDoctorId(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold text-slate-900 dark:text-white cursor-pointer"
                   >
                     {doctors.map((d) => (
                       <option key={d.id} value={d.id}>{d.name} ({d.specialty})</option>
@@ -2170,12 +3109,12 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                 </div>
 
                 {caseSpecialty === 'ORTHO' && (
-                  <div>
-                    <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Ortho Appliance System</label>
+                  <div className="lg:col-span-5 min-w-0">
+                    <label className="block text-xs font-bold uppercase text-slate-500 mb-1.5">Ortho Appliance System</label>
                     <select
                       value={caseOrthoAppliance}
                       onChange={(e) => setCaseOrthoAppliance(e.target.value)}
-                      className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm font-bold text-slate-900 dark:text-white cursor-pointer"
                     >
                       <option value="METAL_BRACES">Fixed Metal Braces (MBT/Roth)</option>
                       <option value="CERAMIC_BRACES">Aesthetic Ceramic Braces</option>
@@ -2337,52 +3276,76 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
         </div>
       )}
 
-      {/* MODAL 2: SUGGEST MULTI-SITTING TREATMENT PLAN */}
+      {/* MODAL 2: ASSIGN / EDIT TREATMENT PLAN, PRICING, NO. OF SITTINGS & PER-SITTING DUE DATES */}
       {isPlanModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[92vh] overflow-y-auto">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-4xl w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 mb-4 border-b border-slate-100 dark:border-slate-800">
               <div>
                 <h3 className="font-extrabold text-base sm:text-lg text-slate-900 dark:text-white">
-                  Suggest Multi-Sitting Treatment Plan
+                  {editingPlan
+                    ? `Edit Treatment Plan & Sitting Schedule — ${editingPlan.plan_number}`
+                    : 'Assign Treatment Plan, Pricing & Sitting Due Dates'}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Case {activeCase?.case_number} • {activePatient?.full_name_en}
+                  {editingPlan
+                    ? `${patientsMap[editingPlan.patient_id]?.full_name_en || 'Patient'} • Doctor: ${editingPlan.doctor_name || 'Assigned Doctor'}`
+                    : `Case ${activeCase?.case_number} • ${activePatient?.full_name_en}`}
                 </p>
               </div>
-              <button onClick={() => setIsPlanModalOpen(false)} className="p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer">
+              <button
+                onClick={() => {
+                  setIsPlanModalOpen(false);
+                  setEditingPlan(null);
+                }}
+                className="p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleSaveTreatmentPlan} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
-                  Quick Multi-Sitting Protocol Preset (or Clinic Service)
-                </label>
-                <select
-                  value={planTemplateId}
-                  onChange={(e) => handleSelectPlanTemplate(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
-                >
-                  <optgroup label="Multi-Sitting Dental & Ortho Clinical Protocols">
-                    {MULTI_SITTING_TEMPLATES.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label} — BD {t.defaultFee.toFixed(3)}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="Clinic Services Catalog">
-                    {services.map((s) => (
-                      <option key={s.id} value={`srv:${s.id}`}>
-                        {s.name} ({s.default_sittings || 1} Sitting) — BD {Number(s.price || 0).toFixed(3)}
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
-              </div>
+              {!editingPlan && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold uppercase text-slate-500">
+                      Select Master Treatment Plan (or Single Clinic Service)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsPlanModalOpen(false);
+                        setActiveTab('services');
+                      }}
+                      className="text-[11px] font-extrabold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      + Manage Master Plans & Pricing Catalog
+                    </button>
+                  </div>
+                  <select
+                    value={planTemplateId}
+                    onChange={(e) => handleSelectPlanTemplate(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                  >
+                    <optgroup label="Active Master Treatment Plans (Plans & Services Catalog)">
+                      {activeMasterPlanTemplates.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          [{t.specialty}] {t.name} ({t.sittings} {Number(t.sittings) === 1 ? 'Sitting' : 'Sittings'}) — BD {Number(t.defaultFee || 0).toFixed(3)}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Individual Clinic Services">
+                      {services.filter((s) => s.is_active !== false).map((s) => (
+                        <option key={s.id} value={`srv:${s.id}`}>
+                          {s.name} ({s.default_sittings || 1} Sitting) — BD {Number(s.price || 0).toFixed(3)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
+              )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Treatment Plan Title *</label>
                   <input
@@ -2394,7 +3357,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Number of Sittings *</label>
+                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">No. of Sittings (1–36) *</label>
                   <input
                     type="number"
                     min="1"
@@ -2404,9 +3367,6 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                     className="w-full px-3.5 py-2 rounded-xl bg-orange-50 dark:bg-orange-950/40 border border-orange-300 dark:border-orange-800 text-sm font-black text-orange-700 dark:text-orange-300"
                   />
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Target Teeth / Arch</label>
                   <input
@@ -2416,8 +3376,11 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                     className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Gross Fee (BHD)</label>
+                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Gross Plan Fee (BHD)</label>
                   <input
                     type="number"
                     step="0.001"
@@ -2436,52 +3399,174 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                     className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold"
                   />
                 </div>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 max-h-48 overflow-y-auto space-y-2">
-                <div className="text-[11px] font-extrabold uppercase text-slate-500">
-                  Planned Sitting Stages ({planStageTitles.length} Sittings)
-                </div>
-                {planStageTitles.map((st, idx) => (
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Plan Clinical Notes</label>
                   <input
-                    key={idx}
                     type="text"
-                    value={st}
-                    onChange={(e) => {
-                      const copy = [...planStageTitles];
-                      copy[idx] = e.target.value;
-                      setPlanStageTitles(copy);
-                    }}
-                    className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs"
+                    value={planNotes}
+                    onChange={(e) => setPlanNotes(e.target.value)}
+                    placeholder="Instructions for caller / reception..."
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
                   />
-                ))}
+                </div>
               </div>
 
-              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={planApproveImmediately}
-                  onChange={(e) => setPlanApproveImmediately(e.target.checked)}
-                  className="rounded text-emerald-600"
-                />
-                <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                  Patient consented — Approve Plan immediately & generate all {planTotalSittings} sittings now
-                </span>
-              </label>
+              {/* PER-SITTING DUE DATES & CALLER SCHEDULE GENERATOR */}
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-700">
+                  <div>
+                    <div className="text-xs font-black uppercase text-slate-800 dark:text-white flex items-center gap-1.5">
+                      <Calendar className="w-4 h-4 text-orange-600" />
+                      <span>Per-Sitting Stages & Due Dates ({planStageTitles.length} Sittings)</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Scheduled dates sync automatically to the Caller Follow-Up Queue. Any sitting left blank enters the <strong>Unscheduled Plans Pool</strong> for Doctor/Admin/Receptionist action.
+                    </p>
+                  </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
-                <div className="text-xs font-bold">
-                  Net Plan Amount:{' '}
-                  <span className="font-mono text-base font-black text-emerald-600">
-                    {formatCurrency(Math.max(0, (Number(planGrossFee) || 0) - (Number(planDiscount) || 0)))}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="date"
+                      value={planAutoStartDate}
+                      onChange={(e) => setPlanAutoStartDate(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold"
+                      title="Sitting 1 Start Date"
+                    />
+                    <select
+                      value={planAutoIntervalDays}
+                      onChange={(e) => setPlanAutoIntervalDays(Number(e.target.value))}
+                      className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                      title="Days between sittings"
+                    >
+                      <option value={0}>Same Day / Manual</option>
+                      <option value={3}>Every 3 Days</option>
+                      <option value={7}>Every 7 Days (Weekly)</option>
+                      <option value={14}>Every 14 Days (2 Weeks)</option>
+                      <option value={21}>Every 21 Days (3 Weeks)</option>
+                      <option value={28}>Every 28 Days (Monthly Ortho)</option>
+                      <option value={30}>Every 30 Days</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleAutoFillSittingDates}
+                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-extrabold cursor-pointer"
+                    >
+                      ⚡ Auto-Fill Dates
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearAllSittingDates}
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-[11px] font-bold cursor-pointer"
+                    >
+                      Leave Unscheduled
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
+                  {planStageTitles.map((st, idx) => {
+                    const existingSit = editingPlan
+                      ? sittings.find(
+                          (s) => s.treatment_plan_id === editingPlan.id && s.sitting_number === idx + 1
+                        )
+                      : null;
+                    const isCompleted = existingSit?.status === 'COMPLETED';
+                    const dateVal = planSittingDates[idx] || '';
+
+                    return (
+                      <div
+                        key={idx}
+                        className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-white dark:bg-slate-900 p-2 rounded-xl border border-slate-200 dark:border-slate-700"
+                      >
+                        <div className="sm:col-span-1 text-[11px] font-black text-slate-500 px-1">
+                          #{idx + 1}
+                        </div>
+                        <div className="sm:col-span-7">
+                          <input
+                            type="text"
+                            disabled={isCompleted}
+                            value={st}
+                            onChange={(e) => {
+                              const copy = [...planStageTitles];
+                              copy[idx] = e.target.value;
+                              setPlanStageTitles(copy);
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-60"
+                          />
+                        </div>
+                        <div className="sm:col-span-4 flex items-center gap-1.5">
+                          <input
+                            type="date"
+                            disabled={isCompleted}
+                            value={dateVal}
+                            onChange={(e) => {
+                              const copy = [...planSittingDates];
+                              copy[idx] = e.target.value;
+                              setPlanSittingDates(copy);
+                            }}
+                            className={`flex-1 px-2.5 py-1.5 rounded-lg border text-xs font-mono font-bold disabled:opacity-60 ${
+                              dateVal
+                                ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                                : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                            }`}
+                          />
+                          {isCompleted ? (
+                            <span className="text-[10px] font-black text-emerald-600 px-1.5">DONE</span>
+                          ) : !dateVal ? (
+                            <span className="text-[10px] font-black text-rose-600 px-1" title="No date specified — will appear in Unscheduled Pool">
+                              UNSCHED
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {(!editingPlan || editingPlan.approval_status !== 'APPROVED') && (
+                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={planApproveImmediately}
+                    onChange={(e) => setPlanApproveImmediately(e.target.checked)}
+                    className="rounded text-emerald-600"
+                  />
+                  <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                    Patient consented — Approve Plan immediately, generate all {planTotalSittings} sittings & sync scheduled due dates to Caller Follow-Ups
+                  </span>
+                </label>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div className="text-xs font-bold flex flex-wrap items-center gap-3">
+                  <span>
+                    Net Plan Amount:{' '}
+                    <span className="font-mono text-base font-black text-emerald-600">
+                      {formatCurrency(Math.max(0, (Number(planGrossFee) || 0) - (Number(planDiscount) || 0)))}
+                    </span>
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    {planSittingDates.filter((d) => d && String(d).trim()).length}/{planTotalSittings} Sittings Scheduled
                   </span>
                 </div>
                 <div className="flex gap-2">
-                  <button type="button" onClick={() => setIsPlanModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPlanModalOpen(false);
+                      setEditingPlan(null);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+                  >
                     Cancel
                   </button>
                   <button type="submit" className="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-extrabold cursor-pointer">
-                    {planApproveImmediately ? 'Save & Approve Plan' : 'Save Suggested Plan'}
+                    {editingPlan
+                      ? 'Save Plan & Sitting Dates'
+                      : planApproveImmediately
+                        ? 'Assign & Approve Plan'
+                        : 'Save Suggested Plan'}
                   </button>
                 </div>
               </div>
@@ -2565,6 +3650,30 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
             )}
 
             <form onSubmit={(e) => handleSaveSittingUpdate(e, false)} className="space-y-3.5">
+              {/* Sequential & Previous-Dated Sitting Completion Blocker Banner */}
+              {editingCompletionCheck && !editingCompletionCheck.canComplete && editingSitting.status !== 'COMPLETED' && (
+                <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-black block">
+                      Sequential Completion Rule Active — Finish Previous Sitting First
+                    </span>
+                    <span className="text-[11px]">
+                      {editingCompletionCheck.reason} You can still update this sitting's Scheduled Date or Clinical Notes below (changing the date will automatically re-sequence it chronologically).
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Live Chronological Re-Positioning Hint when Doctor changes Scheduled Date */}
+              {editingCompletionCheck &&
+                editingSitting.status !== 'COMPLETED' &&
+                editingCompletionCheck.resolvedNumber !== editingSitting.sitting_number && (
+                  <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-300 dark:border-indigo-800 text-[11px] font-bold text-indigo-900 dark:text-indigo-200">
+                    📍 Chronological Placement: Saving Scheduled Date <strong>{sitScheduledDate ? formatDate(sitScheduledDate) : 'Unscheduled'}</strong> will automatically move this sitting from <strong>#{editingSitting.sitting_number}</strong> to <strong>Sitting #{editingCompletionCheck.resolvedNumber}</strong>!
+                  </div>
+                )}
+
               <div>
                 <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Sitting Stage Title</label>
                 <input
@@ -2577,7 +3686,7 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Sitting Status</label>
                   <select
@@ -2589,23 +3698,44 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                     <option value="PENDING">PENDING</option>
                     <option value="SCHEDULED">SCHEDULED</option>
                     <option value="IN_PROGRESS">IN CHAIR / IN PROGRESS</option>
-                    <option value="COMPLETED">✔ COMPLETED (Locks Sitting)</option>
+                    <option
+                      value="COMPLETED"
+                      disabled={Boolean(editingCompletionCheck && !editingCompletionCheck.canComplete && editingSitting.status !== 'COMPLETED')}
+                    >
+                      {editingCompletionCheck && !editingCompletionCheck.canComplete && editingSitting.status !== 'COMPLETED'
+                        ? `🔒 COMPLETED (Finish #${editingCompletionCheck.primaryBlocker?.sitting_number} First)`
+                        : '✔ COMPLETED (Locks Sitting)'}
+                    </option>
                     <option value="MISSED">MISSED / NO SHOW</option>
                   </select>
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
-                    {sitStatus === 'COMPLETED' ? 'Completed Date' : 'Scheduled Date'}
+                    Scheduled Date
                   </label>
                   <input
                     type="date"
-                    disabled={editingLockState.isLockedForDoctor && !isAdminUser}
-                    value={sitStatus === 'COMPLETED' ? sitCompletedDate : sitScheduledDate}
-                    onChange={(e) =>
-                      sitStatus === 'COMPLETED' ? setSitCompletedDate(e.target.value) : setSitScheduledDate(e.target.value)
+                    disabled={(editingLockState.isLockedForDoctor && !isAdminUser) || editingSitting.status === 'COMPLETED'}
+                    value={sitScheduledDate}
+                    onChange={(e) => setSitScheduledDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
+                    Completed Date
+                  </label>
+                  <input
+                    type="date"
+                    disabled={
+                      (editingLockState.isLockedForDoctor && !isAdminUser) ||
+                      (editingCompletionCheck && !editingCompletionCheck.canComplete && editingSitting.status !== 'COMPLETED')
                     }
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold disabled:opacity-60"
+                    value={sitCompletedDate}
+                    onChange={(e) => setSitCompletedDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold disabled:opacity-60"
                   />
                 </div>
               </div>
@@ -2697,24 +3827,158 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                           type="submit"
                           className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold cursor-pointer"
                         >
-                          Save Progress (&lt;24h Open)
+                          Save Schedule / Progress
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={(e) => handleSaveSittingUpdate(e, !editingLockState.isLockedForDoctor)}
-                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Lock className="w-3.5 h-3.5" />
-                        <span>
-                          {editingLockState.isLockedForDoctor && isAdminUser
-                            ? 'Save Admin Override'
-                            : 'Confirm & Complete (Locks)'}
-                        </span>
-                      </button>
+                      {editingLockState.isLockedForDoctor && isAdminUser ? (
+                        <button
+                          type="button"
+                          onClick={(e) => handleSaveSittingUpdate(e, false)}
+                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Save Admin Override</span>
+                        </button>
+                      ) : editingCompletionCheck && !editingCompletionCheck.canComplete && editingSitting.status !== 'COMPLETED' ? (
+                        <button
+                          type="button"
+                          disabled
+                          title={editingCompletionCheck.reason}
+                          className="px-4 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-extrabold flex items-center gap-1.5 cursor-not-allowed"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Finish Sitting #{editingCompletionCheck.primaryBlocker?.sitting_number} First</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => handleSaveSittingUpdate(e, true)}
+                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>Confirm & Complete (Locks)</span>
+                        </button>
+                      )}
                     </>
                   )}
                 </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3C: INSERT / SCHEDULE ADDITIONAL CLINICAL SITTING (AUTOMATIC BETWEEN-DATE PLACEMENT) */}
+      {addingSittingPlan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-orange-100 text-orange-800">
+                  {addingSittingPlan.plan_number} • CHRONOLOGICAL SITTING INSERTION
+                </span>
+                <h3 className="font-extrabold text-base text-slate-900 dark:text-white mt-1">
+                  Schedule / Insert Additional Clinical Sitting
+                </h3>
+              </div>
+              <button onClick={() => setAddingSittingPlan(null)} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmAddSitting} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block font-bold uppercase text-slate-500 mb-1">
+                  Sitting Stage / Procedure Title *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newSitStageTitle}
+                  onChange={(e) => setNewSitStageTitle(e.target.value)}
+                  placeholder="e.g. Sitting: Intracanal Dressing Change / Occlusal Review"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-bold"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold uppercase text-slate-500 mb-1">
+                    Scheduled Date (Optional)
+                  </label>
+                  <input
+                    type="date"
+                    value={newSitScheduledDate}
+                    onChange={(e) => setNewSitScheduledDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold uppercase text-slate-500 mb-1">
+                    Planned Installment (BHD)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.001"
+                    min="0"
+                    value={newSitInstallment}
+                    onChange={(e) => setNewSitInstallment(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+                  />
+                </div>
+              </div>
+
+              {/* Live Chronological Insertion Preview */}
+              {addSittingPreview && (
+                <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 space-y-1">
+                  <div className="font-black text-indigo-900 dark:text-indigo-200">
+                    📍 Automatic Position: Will be placed as Sitting #{addSittingPreview.insertedNumber} of {addSittingPreview.newTotal}
+                  </div>
+                  <div className="text-[11px] text-indigo-800 dark:text-indigo-300">
+                    {newSitScheduledDate ? (
+                      <>
+                        {addSittingPreview.prevSitting
+                          ? `After #${addSittingPreview.prevSitting.sitting_number} (${addSittingPreview.prevSitting.scheduled_date || addSittingPreview.prevSitting.completed_date || 'Unscheduled'})`
+                          : 'Placed at start of pending schedule'}
+                        {addSittingPreview.nextSitting
+                          ? ` and BEFORE shifted Sitting #${addSittingPreview.nextSitting.sitting_number} (${addSittingPreview.nextSitting.scheduled_date || 'Unscheduled'})`
+                          : ' (at end of current dates)'}
+                        .
+                      </>
+                    ) : (
+                      'No date specified yet — will be added at the end until a date is scheduled.'
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold uppercase text-slate-500 mb-1">
+                  Doctor Clinical Instructions / Notes
+                </label>
+                <textarea
+                  rows={2}
+                  value={newSitNotes}
+                  onChange={(e) => setNewSitNotes(e.target.value)}
+                  placeholder="Optional reason or instructions for this sitting..."
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setAddingSittingPlan(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-extrabold cursor-pointer"
+                >
+                  Insert as Sitting #{addSittingPreview?.insertedNumber || 1}
+                </button>
               </div>
             </form>
           </div>
@@ -2806,14 +4070,23 @@ export default function DentalOrthoCaseManager({ initialPatientId = null, onOpen
                   className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
                 >
                   <option value="ALL_COMPLETED">All Completed Sittings on Plan</option>
-                  {sittings
-                    .filter((s) => s.treatment_plan_id === collectTargetPlan.id)
-                    .sort((a, b) => a.sitting_number - b.sitting_number)
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        Sitting #{s.sitting_number}: {s.stage_title} ({s.status}{s.is_billed ? ' • Billed' : ''})
-                      </option>
-                    ))}
+                  <option value="PLAN_ADVANCE">Plan Advance / Installment Only (Do Not Complete Pending Sitting)</option>
+                  {(() => {
+                    const cPlanSits = orderPlanSittingsChronologically(
+                      sittings.filter((s) => s.treatment_plan_id === collectTargetPlan.id)
+                    );
+                    return cPlanSits.map((s) => {
+                      const check = validateSittingCompletionOrder(s, cPlanSits);
+                      const blocked = s.status !== 'COMPLETED' && !check.canComplete;
+                      return (
+                        <option key={s.id} value={s.id} disabled={blocked}>
+                          Sitting #{s.sitting_number}: {s.stage_title} ({s.status}
+                          {s.is_billed ? ' • Billed' : ''}
+                          {blocked ? ` • Blocked: Finish #${check.primaryBlocker?.sitting_number} First` : ''})
+                        </option>
+                      );
+                    });
+                  })()}
                 </select>
               </div>
 

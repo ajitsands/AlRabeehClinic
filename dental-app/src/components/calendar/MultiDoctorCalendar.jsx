@@ -8,6 +8,7 @@ import {
   resolveDoctorSchedule,
   getDoctorSlotBlockStatus,
   validateDoctorBookingRange,
+  resolveDoctorRecordForUser,
   formatTime12h
 } from '../../context/AppContext';
 import { syncEngine } from '../../services/syncEngine';
@@ -75,11 +76,23 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
   const [doctorFilterSearch, setDoctorFilterSearch] = useState('');
   const doctorDropdownRef = useRef(null);
 
+  // When logged in as a DOCTOR, default Calendar to Today's Schedule for ONLY this Doctor (with option to select All/Others anytime)
   useEffect(() => {
-    setIsAllDoctorsSelected(true);
-    setSelectedDoctorIds([]);
     setDoctorFilterSearch('');
-  }, [activeBranchId]);
+    if (currentUser?.role === 'DOCTOR' && doctors.length > 0) {
+      const myDoc = resolveDoctorRecordForUser(currentUser, doctors);
+      if (myDoc) {
+        setIsAllDoctorsSelected(false);
+        setSelectedDoctorIds([myDoc.id]);
+        setBookingDoctorId(myDoc.id);
+        return;
+      }
+    }
+    if (currentUser?.role !== 'DOCTOR') {
+      setIsAllDoctorsSelected(true);
+      setSelectedDoctorIds([]);
+    }
+  }, [activeBranchId, currentUser?.id, currentUser?.role, doctors.length]);
 
   useEffect(() => {
     const handleOutsideClick = (event) => {
@@ -179,8 +192,9 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
     const allApps = globalApps.filter(a => a.appointment_date === selectedDate);
     const apps = allApps.filter(a => !a.branch_id || a.branch_id === activeBranchId);
 
+    const resolvedDocs = docs.length > 0 ? docs : allDocs.filter(d => d.is_active !== false);
     setAllDoctorsGlobal(allDocs);
-    setDoctors(docs.length > 0 ? docs : allDocs.filter(d => d.is_active !== false)); // Fallback to all docs if none mapped
+    setDoctors(resolvedDocs); // Fallback to all active docs if none mapped
     setServices(srvs);
     setPatients(pts);
     setAppointments(apps);
@@ -188,9 +202,9 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
     setCaseFiles(cfs);
     setTreatmentPlans(tps);
 
-    if (docs.length > 0) {
-      if (!bookingDoctorId || !docs.some(d => d.id === bookingDoctorId)) {
-        setBookingDoctorId(docs[0].id);
+    if (resolvedDocs.length > 0) {
+      if (!bookingDoctorId || !resolvedDocs.some(d => d.id === bookingDoctorId)) {
+        setBookingDoctorId(resolvedDocs[0].id);
       }
     }
   };
@@ -199,15 +213,15 @@ export default function MultiDoctorCalendar({ onOpenPatientProfile, isModalOpen,
     loadData();
   }, [selectedDate, activeBranchId, settings.doctor_schedules, settings.shift_templates]);
 
-  // Ensure bookingStartTime defaults to a valid open shift slot when opening top "Book Appointment" modal
+  // Ensure bookingStartTime defaults to a valid open shift slot when opening top "Book Slot" modal from any page
   useEffect(() => {
-    if (isModalOpen && bookingDoctorId) {
+    if (isModalOpen && bookingDoctorId && doctors.length > 0) {
       const targetDoc = doctors.find((d) => d.id === bookingDoctorId);
       if (targetDoc && getDoctorSlotBlockStatus(targetDoc, selectedDate, bookingStartTime, settings).blocked) {
         setBookingStartTime(findFirstOpenSlotForDoctor(bookingDoctorId, selectedDate));
       }
     }
-  }, [isModalOpen, bookingDoctorId, selectedDate]);
+  }, [isModalOpen, bookingDoctorId, selectedDate, doctors]);
 
   // Handle Opening Booking Modal from a specific slot
   const handleSlotClick = (doctorId, timeSlot) => {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { AppProvider, useApp, computeZoneStyle } from './context/AppContext';
 import LoginScreen from './components/auth/LoginScreen';
 import HorizontalNavbar from './components/navigation/HorizontalNavbar';
@@ -15,6 +15,7 @@ import SettingsView from './components/settings/SettingsView';
 import SuperAdminAuditAndVersions from './components/admin/SuperAdminAuditAndVersions';
 import Toast from './components/common/Toast';
 import SandsLabModal from './components/common/SandsLabModal';
+import GlobalPatientSearchModal from './components/common/GlobalPatientSearchModal';
 import { Sparkles, GitBranch } from 'lucide-react';
 
 function DentalClinicApp() {
@@ -35,11 +36,44 @@ function DentalClinicApp() {
   const [isNewAppointmentModalOpen, setIsNewAppointmentModalOpen] = useState(false);
   const [selectedPatientForProfile, setSelectedPatientForProfile] = useState(null);
   const [isSandsModalOpen, setIsSandsModalOpen] = useState(false);
+  const [isGlobalPatientSearchOpen, setIsGlobalPatientSearchOpen] = useState(false);
+
+  // Global Ctrl+K / Cmd+K shortcut to open "Search Any Patient" from any screen for all users
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsGlobalPatientSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Remembers which screen opened the Patient File so the user can go straight back
+  const [patientFileReturnTab, setPatientFileReturnTab] = useState(null);
+
+  const RETURN_TAB_LABELS = {
+    dashboard: 'Overview',
+    follow_ups: 'Follow-ups & Recall',
+    case_files: 'Case Files',
+    appointments: 'Appointments',
+    collections: 'Collections'
+  };
 
   // Open Full Patient File (including Vitals & X-Rays / Uploads) inside Patients & CPR
-  const handleSelectPatientProfile = (patientId) => {
+  const handleSelectPatientProfile = (patientId, returnTab = null) => {
+    setPatientFileReturnTab(returnTab);
     setSelectedPatientForProfile(patientId);
     setActiveTab('patients');
+  };
+
+  const handleReturnFromPatientFile = () => {
+    const target = patientFileReturnTab;
+    setPatientFileReturnTab(null);
+    // Returning to Case Files keeps the same patient's case open; other screens return to their list
+    if (target !== 'case_files') setSelectedPatientForProfile(null);
+    if (target) setActiveTab(target);
   };
 
   // Open Dental / Ortho Case File for a specific patient
@@ -72,9 +106,21 @@ function DentalClinicApp() {
     <div className="min-h-screen bg-slate-100/70 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col transition-colors duration-200">
       {/* Horizontal Clinical Navbar */}
       <HorizontalNavbar
-        onOpenNewPatient={() => setIsNewPatientModalOpen(true)}
-        onOpenNewAppointment={() => setIsNewAppointmentModalOpen(true)}
-        onResetPatientFile={() => setSelectedPatientForProfile(null)}
+        onOpenGlobalPatientSearch={() => setIsGlobalPatientSearchOpen(true)}
+        onOpenNewPatient={() => {
+          setSelectedPatientForProfile(null);
+          setPatientFileReturnTab(null);
+          setActiveTab('patients');
+          setIsNewPatientModalOpen(true);
+        }}
+        onOpenNewAppointment={() => {
+          setActiveTab('appointments');
+          setIsNewAppointmentModalOpen(true);
+        }}
+        onResetPatientFile={() => {
+          setSelectedPatientForProfile(null);
+          setPatientFileReturnTab(null);
+        }}
       />
 
       {/* Main Content Area */}
@@ -89,6 +135,8 @@ function DentalClinicApp() {
               setActiveTab('appointments');
               setIsNewAppointmentModalOpen(true);
             }}
+            onOpenPatientProfile={(patientId) => handleSelectPatientProfile(patientId, 'dashboard')}
+            onOpenPatientCaseFile={handleOpenPatientCaseFile}
           />
         )}
 
@@ -107,18 +155,23 @@ function DentalClinicApp() {
             selectedPatientFileId={selectedPatientForProfile}
             onSelectPatientFile={setSelectedPatientForProfile}
             onSelectPatient={handleOpenPatientCaseFile}
+            returnTabLabel={patientFileReturnTab ? RETURN_TAB_LABELS[patientFileReturnTab] || 'Previous Screen' : null}
+            onReturnBack={patientFileReturnTab ? handleReturnFromPatientFile : null}
           />
         )}
 
         {activeTab === 'case_files' && (
           <DentalOrthoCaseManager
             initialPatientId={selectedPatientForProfile}
-            onOpenPatientFile={handleSelectPatientProfile}
+            onOpenPatientFile={(patientId) => handleSelectPatientProfile(patientId, 'case_files')}
+            onClearInitialPatient={() => setSelectedPatientForProfile(null)}
           />
         )}
 
         {activeTab === 'follow_ups' && (
-          <FollowUpsAndRecallView />
+          <FollowUpsAndRecallView
+            onOpenPatientFile={(patientId) => handleSelectPatientProfile(patientId, 'follow_ups')}
+          />
         )}
 
         {activeTab === 'collections' && (
@@ -135,6 +188,14 @@ function DentalClinicApp() {
 
         {activeTab === 'audit_versions' && <SuperAdminAuditAndVersions />}
       </main>
+
+      {/* Global Search Any Patient & 360° Clinical History Lookup (Available to All Users) */}
+      <GlobalPatientSearchModal
+        isOpen={isGlobalPatientSearchOpen}
+        onClose={() => setIsGlobalPatientSearchOpen(false)}
+        onOpenPatientFile={(patientId) => handleSelectPatientProfile(patientId, activeTab !== 'patients' ? activeTab : null)}
+        onOpenPatientCaseFile={handleOpenPatientCaseFile}
+      />
 
       {/* Global Toast Notification System */}
       <Toast />
