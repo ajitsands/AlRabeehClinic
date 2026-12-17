@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Al Rabeeh Dental &amp; Orthodontic EMRS — Role &amp; Permission Matrix (v1.15.2)</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 12mm 12mm 14mm 12mm;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    body {
+      font-family: 'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, Arial, sans-serif;
+      background: #f1f5f9;
+      color: #0f172a;
+      font-size: 12px;
+      line-height: 1.45;
+      padding: 24px 16px;
+    }
+
+    .page-shell {
+      max-width: 980px;
+      margin: 0 auto;
+      background: #ffffff;
+      border-radius: 16px;
+      border: 1px solid #cbd5e1;
+      box-shadow: 0 10px 30px rgba(10, 37, 64, 0.08);
+      overflow: hidden;
+    }
+
+    /* Print button bar (hidden on PDF/print) */
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 24px;
+      background: #0a2540;
+      color: #ffffff;
+      font-size: 11px;
+    }
+
+    .toolbar button {
+      background: #1c8dcd;
+      color: #ffffff;
+      border: none;
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-weight: 700;
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .toolbar button:hover {
+      background: #0284c7;
+    }
+
+    /* Document Header */
+    .doc-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      padding: 22px 26px 18px 26px;
+      background: linear-gradient(135deg, #0a2540 0%, #103a63 60%, #1c8dcd 100%);
+      color: #ffffff;
+      border-bottom: 4px solid #ea580c;
+    }
+
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .logo-box {
+      background: #ffffff;
+      padding: 6px 10px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .logo-box img {
+      height: 44px;
+      max-width: 130px;
+      object-fit: contain;
+      display: block;
+    }
+
+    .brand-title {
+      font-size: 18px;
+      font-weight: 900;
+      letter-spacing: 0.3px;
+      text-transform: uppercase;
+    }
+
+    .brand-sub {
+      font-size: 11.5px;
+      color: #bae6fd;
+      font-weight: 600;
+      margin-top: 2px;
+    }
+
+    .doc-meta {
+      text-align: right;
+      font-size: 10.5px;
+      line-height: 1.5;
+    }
+
+    .doc-badge {
+      display: inline-block;
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-weight: 800;
+      font-size: 10px;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+
+    .content {
+      padding: 22px 26px 26px 26px;
+    }
+
+    .section-title {
+      font-size: 13.5px;
+      font-weight: 900;
+      color: #0a2540;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      border-left: 4px solid #1c8dcd;
+      padding-left: 10px;
+      margin: 18px 0 10px 0;
+    }
+
+    .section-title:first-child {
+      margin-top: 0;
+    }
+
+    .intro-note {
+      font-size: 11.5px;
+      color: #475569;
+      margin-bottom: 14px;
+    }
+
+    /* 4 Role Summary Cards */
+    .role-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .role-card {
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 11px 12px;
+      background: #f8fafc;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .role-card.super { border-top: 4px solid #e11d48; }
+    .role-card.branch { border-top: 4px solid #4f46e5; }
+    .role-card.doctor { border-top: 4px solid #059669; }
+    .role-card.reception { border-top: 4px solid #0284c7; }
+
+    .role-name {
+      font-size: 12px;
+      font-weight: 900;
+      color: #0f172a;
+      margin-bottom: 2px;
+    }
+
+    .role-code {
+      font-family: Consolas, 'Courier New', monospace;
+      font-size: 9.5px;
+      font-weight: 800;
+      color: #64748b;
+      margin-bottom: 6px;
+      display: block;
+    }
+
+    .role-desc {
+      font-size: 10.2px;
+      color: #334155;
+      margin-bottom: 7px;
+      line-height: 1.4;
+    }
+
+    .role-meta {
+      font-size: 9.5px;
+      color: #475569;
+      border-top: 1px dashed #cbd5e1;
+      padding-top: 5px;
+    }
+
+    .role-meta strong {
+      color: #0f172a;
+    }
+
+    /* Legend */
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 10px;
+      padding: 8px 12px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      font-size: 10px;
+    }
+
+    .legend-lbl {
+      font-weight: 800;
+      color: #475569;
+      text-transform: uppercase;
+      margin-right: 4px;
+    }
+
+    /* Permission Table */
+    table.perm-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 10.5px;
+      margin-bottom: 16px;
+    }
+
+    table.perm-table thead th {
+      background: #0a2540;
+      color: #ffffff;
+      padding: 8px 8px;
+      text-align: center;
+      font-weight: 800;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+      border: 1px solid #0a2540;
+    }
+
+    table.perm-table thead th:first-child {
+      text-align: left;
+      width: 34%;
+    }
+
+    table.perm-table thead th:not(:first-child) {
+      width: 16.5%;
+    }
+
+    table.perm-table tr.cat-row td {
+      background: #e0f2fe;
+      color: #0a2540;
+      font-weight: 900;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      padding: 6px 9px;
+      border: 1px solid #bae6fd;
+    }
+
+    table.perm-table tbody td {
+      padding: 6.5px 8px;
+      border: 1px solid #e2e8f0;
+      vertical-align: middle;
+      text-align: center;
+    }
+
+    table.perm-table tbody td:first-child {
+      text-align: left;
+    }
+
+    table.perm-table tbody tr:nth-child(even):not(.cat-row) {
+      background: #f8fafc;
+    }
+
+    .cap-title {
+      font-weight: 800;
+      color: #0f172a;
+      display: block;
+    }
+
+    .cap-sub {
+      font-size: 9.2px;
+      color: #64748b;
+      display: block;
+      margin-top: 1px;
+    }
+
+    /* Status Badges */
+    .pill {
+      display: inline-block;
+      padding: 2.5px 7px;
+      border-radius: 999px;
+      font-size: 9px;
+      font-weight: 800;
+      line-height: 1.25;
+      border: 1px solid transparent;
+    }
+
+    .pill-full {
+      background: #dcfce7;
+      color: #166534;
+      border-color: #86efac;
+    }
+
+    .pill-branch {
+      background: #e0e7ff;
+      color: #3730a3;
+      border-color: #a5b4fc;
+    }
+
+    .pill-scoped {
+      background: #fef3c7;
+      color: #92400e;
+      border-color: #fcd34d;
+    }
+
+    .pill-no {
+      background: #ffe4e6;
+      color: #9f1239;
+      border-color: #fda4af;
+    }
+
+    .pill-info {
+      background: #e0f2fe;
+      color: #075985;
+      border-color: #7dd3fc;
+    }
+
+    .cell-note {
+      display: block;
+      font-size: 8.6px;
+      color: #475569;
+      margin-top: 2px;
+    }
+
+    /* Governance Cards */
+    .gov-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 6px;
+      margin-bottom: 18px;
+    }
+
+    .gov-box {
+      border: 1px solid #cbd5e1;
+      border-left: 4px solid #0a2540;
+      border-radius: 8px;
+      padding: 10px 12px;
+      background: #f8fafc;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .gov-box h4 {
+      font-size: 11px;
+      font-weight: 900;
+      color: #0a2540;
+      margin-bottom: 4px;
+    }
+
+    .gov-box p {
+      font-size: 10px;
+      color: #334155;
+      line-height: 1.45;
+    }
+
+    /* Sign-off */
+    .sign-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 20px;
+      margin-top: 24px;
+      padding-top: 10px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
+    .sign-box {
+      border-top: 1px dashed #64748b;
+      padding-top: 6px;
+      text-align: center;
+      font-size: 10px;
+      font-weight: 700;
+      color: #475569;
+    }
+
+    .doc-footer {
+      margin-top: 18px;
+      padding-top: 8px;
+      border-top: 1px solid #cbd5e1;
+      display: flex;
+      justify-content: space-between;
+      font-size: 9.5px;
+      color: #64748b;
+    }
+
+    @media print {
+      body {
+        background: #ffffff;
+        padding: 0;
+        font-size: 10.5px;
+      }
+      .toolbar {
+        display: none !important;
+      }
+      .page-shell {
+        max-width: 100%;
+        border: none;
+        border-radius: 0;
+        box-shadow: none;
+      }
+      .doc-header {
+        padding: 14px 18px;
+      }
+      .content {
+        padding: 14px 18px;
+      }
+      table.perm-table tr {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="page-shell">
+    <div class="toolbar">
+      <span><strong>Al Rabeeh Dental &amp; Orthodontic EMRS</strong> — Official Role &amp; Permission Matrix (v1.15.2)</span>
+      <button type="button" onclick="window.print()">Print / Save as PDF</button>
+    </div>
+
+    <!-- Header -->
+    <div class="doc-header">
+      <div class="brand-left">
+        <div class="logo-box">
+          <img src="../logo.png" alt="Al Rabeeh Group of Medicals" onerror="this.style.display='none'" />
+        </div>
+        <div>
+          <div class="brand-title">Role &amp; Access Permission Matrix</div>
+          <div class="brand-sub">Al Rabeeh Dental &amp; Orthodontic EMRS • Multi-Branch Clinical Governance</div>
+        </div>
+      </div>
+      <div class="doc-meta">
+        <div class="doc-badge">RBAC Specification • v1.15.2</div>
+        <div><strong>Document ID:</strong> ARB-RBAC-2026-01</div>
+        <div><strong>Effective Date:</strong> 16 December 2026</div>
+        <div><strong>Prepared By:</strong> SaNDS Lab Engineering</div>
+      </div>
+    </div>
+
+    <div class="content">
+      <div class="section-title">1. Staff Access Roles Overview</div>
+      <p class="intro-note">
+        When adding a new staff member under <strong>Branches &amp; Staff &rarr; Add New Staff Member</strong>, administrators assign one of four access roles below. Permissions govern branch visibility, clinical 24-hour edit locks, follow-up queues, financial date reporting, and audit access.
+      </p>
+
+      <div class="role-grid">
+        <div class="role-card super">
+          <div class="role-name">Super Admin</div>
+          <span class="role-code">ROLE: SUPER_ADMIN</span>
+          <div class="role-desc">
+            Executive HQ control across all clinic branches. Sole access to Audit &amp; Versions, full clinical unlock/override authority, and cross-branch financial analytics.
+          </div>
+          <div class="role-meta">
+            <strong>Branch:</strong> All Branches (Global)<br />
+            <strong>Default Pass:</strong> <code>admin123</code>
+          </div>
+        </div>
+
+        <div class="role-card branch">
+          <div class="role-name">Branch Admin</div>
+          <span class="role-code">ROLE: BRANCH_ADMIN</span>
+          <div class="role-desc">
+            Full operational &amp; financial governance within their assigned branch. Can unlock locked sittings for Doctors, reassign callers, and run Date/Week/Month reports.
+          </div>
+          <div class="role-meta">
+            <strong>Branch:</strong> Assigned Branch<br />
+            <strong>Default Pass:</strong> <code>admin123</code>
+          </div>
+        </div>
+
+        <div class="role-card doctor">
+          <div class="role-name">Doctor / Specialist</div>
+          <span class="role-code">ROLE: DOCTOR</span>
+          <div class="role-desc">
+            Auto-synced with Doctor Profile. Defaults to Today's Schedule &amp; Assigned Cases. Clinical sittings auto-lock after 24h, Confirmation, or Billing.
+          </div>
+          <div class="role-meta">
+            <strong>Branch:</strong> Assigned Branch<br />
+            <strong>Default Pass:</strong> <code>doc123</code>
+          </div>
+        </div>
+
+        <div class="role-card reception">
+          <div class="role-name">Receptionist</div>
+          <span class="role-code">ROLE: RECEPTIONIST</span>
+          <div class="role-desc">
+            Front-desk intake (Smart CPR), chair booking, split-payment &amp; A5 receipt cashier (defaults to Today's Transactions), and Caller Follow-Up command queue.
+          </div>
+          <div class="role-meta">
+            <strong>Branch:</strong> Assigned Branch<br />
+            <strong>Default Pass:</strong> <code>rec123</code>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-title">2. Detailed Module &amp; Feature Permission Table</div>
+
+      <div class="legend">
+        <span class="legend-lbl">Legend:</span>
+        <span class="pill pill-full">Full Access</span>
+        <span class="pill pill-branch">Branch Scoped</span>
+        <span class="pill pill-scoped">Scoped / Default Filtered</span>
+        <span class="pill pill-info">View / Limited</span>
+        <span class="pill pill-no">Restricted / No Access</span>
+      </div>
+
+      <table class="perm-table">
+        <thead>
+          <tr>
+            <th>Module / Capability</th>
+            <th>Super Admin<br /><span style="font-weight:500;opacity:0.85;">(All Branches)</span></th>
+            <th>Branch Admin<br /><span style="font-weight:500;opacity:0.85;">(Single Branch)</span></th>
+            <th>Doctor<br /><span style="font-weight:500;opacity:0.85;">(Specialist)</span></th>
+            <th>Receptionist<br /><span style="font-weight:500;opacity:0.85;">(Front Desk / Caller)</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <!-- Category A -->
+          <tr class="cat-row"><td colspan="5">A. Branch Scope, System Administration &amp; Audit Governance</td></tr>
+          <tr>
+            <td>
+              <span class="cap-title">Multi-Branch Data Visibility &amp; Switching</span>
+              <span class="cap-sub">Access across Manama, Muharraq, Isa Town/Riffa, Budaiya/Seef &amp; Galali</span>
+            </td>
+            <td><span class="pill pill-full">All Branches</span><span class="cell-note">Global HQ switch</span></td>
+            <td><span class="pill pill-branch">Assigned Branch</span><span class="cell-note">Single branch only</span></td>
+            <td><span class="pill pill-branch">Assigned Branch</span><span class="cell-note">Single branch only</span></td>
+            <td><span class="pill pill-branch">Assigned Branch</span><span class="cell-note">Single branch only</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">Audit Logs &amp; Version Releases Tab</span>
+              <span class="cap-sub">System-wide change trail, before/after diffs &amp; release history</span>
+            </td>
+            <td><span class="pill pill-full">Exclusive Access</span><span class="cell-note">Visible in navbar</span></td>
+            <td><span class="pill pill-no">No Access</span><span class="cell-note">Tab hidden</span></td>
+            <td><span class="pill pill-no">No Access</span><span class="cell-note">Tab hidden</span></td>
+            <td><span class="pill pill-no">No Access</span><span class="cell-note">Tab hidden</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">Branches, Staff Accounts &amp; Role Assignment</span>
+              <span class="cap-sub">Add/edit branches, staff logins, passwords &amp; active status</span>
+            </td>
+            <td><span class="pill pill-full">Full Access</span><span class="cell-note">All branches</span></td>
+            <td><span class="pill pill-branch">Branch Access</span><span class="cell-note">Branch staff</span></td>
+            <td><span class="pill pill-info">View Only</span><span class="cell-note">Standard nav</span></td>
+            <td><span class="pill pill-info">View Only</span><span class="cell-note">Standard nav</span></td>
+          </tr>
+
+          <!-- Category B -->
+          <tr class="cat-row"><td colspan="5">B. Patient Intake, Global Search &amp; Chair Appointment Calendar</td></tr>
+          <tr>
+            <td>
+              <span class="cap-title">Patient Registration &amp; Bahrain Smart CPR Scan</span>
+              <span class="cap-sub">Create/edit patient profiles, CPR smart card reading &amp; file numbers</span>
+            </td>
+            <td><span class="pill pill-full">Full Access</span></td>
+            <td><span class="pill pill-branch">Full Access</span></td>
+            <td><span class="pill pill-branch">Full Access</span></td>
+            <td><span class="pill pill-branch">Full Access</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">Global "Search Any Patient" (Ctrl+K) &amp; 360° History</span>
+              <span class="cap-sub">Search any patient and view Case Files, Plans, Visits, Receipts &amp; X-Rays</span>
+            </td>
+            <td><span class="pill pill-full">Full Access</span></td>
+            <td><span class="pill pill-full">Full Access</span></td>
+            <td><span class="pill pill-full">Full Access</span></td>
+            <td><span class="pill pill-full">Full Access</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">Calendar &amp; Chairs Default View</span>
+              <span class="cap-sub">Multi-doctor schedule grid &amp; top-bar "+ Book Slot"</span>
+            </td>
+            <td><span class="pill pill-full">All Doctors</span><span class="cell-note">All chairs</span></td>
+            <td><span class="pill pill-branch">All Branch Doctors</span><span class="cell-note">Branch chairs</span></td>
+            <td><span class="pill pill-scoped">Own Column Default</span><span class="cell-note">Can toggle Others/All</span></td>
+            <td><span class="pill pill-branch">All Branch Doctors</span><span class="cell-note">Book/Check-in/Cancel</span></td>
+          </tr>
+
+          <!-- Category C -->
+          <tr class="cat-row"><td colspan="5">C. Dental &amp; Ortho Case Files, Multi-Sitting Plans &amp; 24-Hour Lock Governance</td></tr>
+          <tr>
+            <td>
+              <span class="cap-title">Overview Dashboard &amp; Case Files Default Scope</span>
+              <span class="cap-sub">Assigned cases vs clinic-wide case directory</span>
+            </td>
+            <td><span class="pill pill-full">All Cases</span></td>
+            <td><span class="pill pill-branch">All Branch Cases</span></td>
+            <td><span class="pill pill-scoped">Today + My Cases</span><span class="cell-note">Toggle Others / All</span></td>
+            <td><span class="pill pill-branch">All Branch Cases</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">Create Case Files, 3D Dental Chart &amp; Suggest Plans</span>
+              <span class="cap-sub">Odontogram charting, RCT/Ortho multi-sitting plans &amp; Vitals/X-Rays</span>
+            </td>
+            <td><span class="pill pill-full">Full Access</span></td>
+            <td><span class="pill pill-branch">Full Access</span></td>
+            <td><span class="pill pill-branch">Full Access</span><span class="cell-note">Primary clinical user</span></td>
+            <td><span class="pill pill-info">Support / Intake</span><span class="cell-note">Vitals, uploads, views</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">Update / Delete Pending Sittings (Within 24h Window)</span>
+              <span class="cap-sub">Sequential date order enforced; deletable before billing</span>
+            </td>
+            <td><span class="pill pill-full">Full Access</span></td>
+            <td><span class="pill pill-branch">Full Access</span></td>
+            <td><span class="pill pill-scoped">Within 24h / Unbilled</span><span class="cell-note">Auto-locks after 24h</span></td>
+            <td><span class="pill pill-scoped">Before Lock Only</span><span class="cell-note">No clinical override</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">Unlock Locked Sittings &amp; Admin Clinical Override</span>
+              <span class="cap-sub">Re-open sittings locked by 24h timer, Confirmation, or Billing</span>
+            </td>
+            <td><span class="pill pill-full">Can Unlock &amp; Edit</span><span class="cell-note">Reason logged in Audit</span></td>
+            <td><span class="pill pill-branch">Can Unlock &amp; Edit</span><span class="cell-note">Reason logged in Audit</span></td>
+            <td><span class="pill pill-no">View Locked Only</span><span class="cell-note">Requires Admin unlock</span></td>
+            <td><span class="pill pill-no">View Locked Only</span><span class="cell-note">Requires Admin unlock</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">Edit or Disable Paid Treatment Plans</span>
+              <span class="cap-sub">Modify or disable an approved plan after payments exist</span>
+            </td>
+            <td><span class="pill pill-full">Allowed (Audited)</span></td>
+            <td><span class="pill pill-branch">Allowed (Audited)</span></td>
+            <td><span class="pill pill-no">Blocked Once Paid</span></td>
+            <td><span class="pill pill-no">Blocked Once Paid</span></td>
+          </tr>
+
+          <!-- Category D -->
+          <tr class="cat-row"><td colspan="5">D. Follow-Ups &amp; Recall Command Center</td></tr>
+          <tr>
+            <td>
+              <span class="cap-title">Follow-Ups Default List &amp; Date-Between Filter</span>
+              <span class="cap-sub">Defaults to Today's Calls, Dental/Ortho filter &amp; Priority+Date+Time sort</span>
+            </td>
+            <td><span class="pill pill-full">All Callers (Today)</span><span class="cell-note">+ Date Between</span></td>
+            <td><span class="pill pill-branch">All Callers (Today)</span><span class="cell-note">+ Date Between</span></td>
+            <td><span class="pill pill-scoped">Today's Calls</span><span class="cell-note">+ Date Between</span></td>
+            <td><span class="pill pill-scoped">My Assigned &amp; Appts</span><span class="cell-note">Toggle Others / All</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">Assign / Reassign Customer to Caller</span>
+              <span class="cap-sub">Single or bulk assignment of patients/recalls to front-desk callers</span>
+            </td>
+            <td><span class="pill pill-full">Full Access</span><span class="cell-note">Audited</span></td>
+            <td><span class="pill pill-branch">Full Access</span><span class="cell-note">Audited</span></td>
+            <td><span class="pill pill-info">View / Coordinate</span></td>
+            <td><span class="pill pill-branch">Can Assign / Reassign</span><span class="cell-note">Audited</span></td>
+          </tr>
+
+          <!-- Category E -->
+          <tr class="cat-row"><td colspan="5">E. Collections, Split Payments, A5 Receipts &amp; Insurance Reconciliation</td></tr>
+          <tr>
+            <td>
+              <span class="cap-title">Collect Split Payments &amp; Print Official A5 Receipts</span>
+              <span class="cap-sub">Cash, QR Pay, Bank Transfer, Cheque &amp; Insurance Pay on one receipt</span>
+            </td>
+            <td><span class="pill pill-full">Full Access</span></td>
+            <td><span class="pill pill-branch">Full Access</span></td>
+            <td><span class="pill pill-branch">Allowed in Case File</span></td>
+            <td><span class="pill pill-branch">Full Cashier Access</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">Default Collection Date Period</span>
+              <span class="cap-sub">Initial scope loaded in Collections &amp; Receipts</span>
+            </td>
+            <td><span class="pill pill-full">All Collections</span><span class="cell-note">Today/Week/Month/All</span></td>
+            <td><span class="pill pill-branch">All Collections</span><span class="cell-note">Today/Week/Month/All</span></td>
+            <td><span class="pill pill-scoped">Today Only Default</span><span class="cell-note">+ Date Between</span></td>
+            <td><span class="pill pill-scoped">Today Only Default</span><span class="cell-note">+ Date Between</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">Date-Wise / Week-Wise / Month-Wise Collection Report</span>
+              <span class="cap-sub">Aggregated revenue summary table with drill-down to receipts</span>
+            </td>
+            <td><span class="pill pill-full">Full Access</span><span class="cell-note">Day / Week / Month</span></td>
+            <td><span class="pill pill-branch">Full Access</span><span class="cell-note">Day / Week / Month</span></td>
+            <td><span class="pill pill-no">Hidden</span></td>
+            <td><span class="pill pill-no">Hidden</span></td>
+          </tr>
+          <tr>
+            <td>
+              <span class="cap-title">3-Stage Insurance Verification &amp; Reconciliation</span>
+              <span class="cap-sub">Verify with Insurer &rarr; Move to Insurance Amount &rarr; Reconcile Payout</span>
+            </td>
+            <td><span class="pill pill-full">Full Access</span></td>
+            <td><span class="pill pill-branch">Full Access</span></td>
+            <td><span class="pill pill-info">View Status Only</span></td>
+            <td><span class="pill pill-branch">Verify &amp; Reconcile</span><span class="cell-note">Audited</span></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="section-title">3. Mandatory Clinical &amp; Financial Governance Rules</div>
+      <div class="gov-grid">
+        <div class="gov-box">
+          <h4>1. 24-Hour Clinical Edit Window &amp; Admin Unlock</h4>
+          <p>
+            Every clinical sitting automatically locks <strong>24 hours</strong> after creation/update, upon <strong>Procedure Confirmation</strong>, or upon <strong>Billing</strong>. Only a <strong>Branch Admin</strong> or <strong>Super Admin</strong> can unlock a locked sitting for a Doctor, and every unlock/override requires a mandatory reason logged in the Audit Trail.
+          </p>
+        </div>
+        <div class="gov-box">
+          <h4>2. Sequential Sitting Order Validation</h4>
+          <p>
+            Doctors cannot complete a later-dated sitting while an earlier-dated sitting on the same Treatment Plan is still pending. Inserting a sitting between existing dates automatically places and re-numbers it chronologically.
+          </p>
+        </div>
+        <div class="gov-box">
+          <h4>3. 3-Stage Insurance Reconciliation Control</h4>
+          <p>
+            Insurance Pay splits stay in <strong>Customer Outstanding</strong> displaying <em>"Insurance Amount Not Received Till Date"</em> during both <strong>Pending Verification</strong> and <strong>Confirmed Insurance Amount</strong> stages. Customer Outstanding clears <strong>only after Reconciliation</strong>.
+          </p>
+        </div>
+        <div class="gov-box">
+          <h4>4. Complete Audit &amp; Transaction Tracking</h4>
+          <p>
+            All creates, edits, unlocks, caller reassignments, split receipts, insurance verifications, and reconciliations record the exact user ID, role, branch, timestamp, and before/after values for Super Admin review.
+          </p>
+        </div>
+      </div>
+
+      <div class="sign-grid">
+        <div class="sign-box">Clinic Director / Super Admin</div>
+        <div class="sign-box">Branch Operations Manager</div>
+        <div class="sign-box">SaNDS Lab Engineering</div>
+      </div>
+
+      <div class="doc-footer">
+        <span>Al Rabeeh Dental &amp; Orthodontic EMRS (v1.15.2) • Kingdom of Bahrain</span>
+        <span>Confidential — Internal Clinic Access Control Specification</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

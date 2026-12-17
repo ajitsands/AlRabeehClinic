@@ -3,6 +3,10 @@ import { db } from '../../db/indexedDB';
 import { useApp, resolveDoctorRecordForUser, formatTime12h } from '../../context/AppContext';
 import { computeUnscheduledPlanItems } from '../../utils/treatmentPlanScheduleUtils';
 import {
+  computeBranchCollectionBreakup,
+  formatReceiptMethodLabel
+} from '../../utils/paymentReconciliationUtils';
+import {
   Stethoscope,
   Calendar,
   Users,
@@ -48,6 +52,7 @@ export default function ClinicalDashboardView({
     suggestedPlansCount: 0,
     totalApprovedValue: 0,
     totalCollected: 0,
+    insuranceNotReceived: 0,
     totalBalance: 0,
     completedSittings: 0,
     pendingSittings: 0,
@@ -124,7 +129,9 @@ export default function ClinicalDashboardView({
     const suggestedPlans = bPlans.filter((p) => p.approval_status === 'SUGGESTED');
 
     const totalApprovedValue = approvedPlans.reduce((sum, p) => sum + Number(p.approved_amount || 0), 0);
-    const totalCollected = bCols.reduce((sum, c) => sum + Number(c.amount || 0), 0);
+    const colBreakup = computeBranchCollectionBreakup(bCols);
+    const totalCollected = colBreakup.TOTAL_DIRECT_AND_RECONCILED;
+    const insuranceNotReceived = colBreakup.TOTAL_INSURANCE_NOT_RECEIVED;
     const totalBalance = approvedPlans.reduce((sum, p) => sum + Math.max(0, Number(p.balance_amount || 0)), 0);
 
     setStats({
@@ -135,6 +142,7 @@ export default function ClinicalDashboardView({
       suggestedPlansCount: suggestedPlans.length,
       totalApprovedValue,
       totalCollected,
+      insuranceNotReceived,
       totalBalance,
       completedSittings: bSittings.filter((s) => s.status === 'COMPLETED').length,
       pendingSittings: bSittings.filter((s) => s.status !== 'COMPLETED').length,
@@ -546,15 +554,20 @@ export default function ClinicalDashboardView({
           className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 border-t-4 border-t-emerald-600 shadow-xs hover:shadow-md transition cursor-pointer"
         >
           <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400">
-            <span>TOTAL COLLECTED</span>
+            <span>SETTLED COLLECTED</span>
             <Wallet className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="text-xl font-black text-emerald-700 dark:text-emerald-400 mt-1.5 font-mono">
             {formatCurrency(stats.totalCollected)}
           </div>
           <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 mt-1">
-            Balance Due: {formatCurrency(stats.totalBalance)}
+            Customer Outst.: {formatCurrency(stats.totalBalance)}
           </div>
+          {stats.insuranceNotReceived > 0 && (
+            <div className="text-[10px] font-extrabold text-amber-700 dark:text-amber-300 mt-0.5">
+              ⚠ Ins. Not Recv: {formatCurrency(stats.insuranceNotReceived)}
+            </div>
+          )}
         </div>
 
         <div
@@ -819,7 +832,7 @@ export default function ClinicalDashboardView({
                           {col.receipt_number}
                         </span>
                         <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200">
-                          {col.payment_method}
+                          {formatReceiptMethodLabel(col)}
                         </span>
                         <span className="text-[10px] text-slate-500">{formatDate(col.payment_date)}</span>
                       </div>

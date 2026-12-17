@@ -1,6 +1,6 @@
 import Dexie from 'dexie';
 
-export const CURRENT_APP_VERSION = '1.14.0';
+export const CURRENT_APP_VERSION = '1.19.0';
 
 // Derive a clean corporate Doctor username (e.g. "Dr. Salman Al-Khalifa" -> "dr_salman")
 export function deriveDoctorUsername(fullName = '') {
@@ -466,6 +466,145 @@ AUDITED_TABLES.forEach((tableName) => {
 // ============================================================================
 
 export const INITIAL_VERSION_RELEASES = [
+  {
+    id: 'rel-1.19.0',
+    version: '1.19.0',
+    major: 1,
+    minor: 19,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Admin Default Doctor Image, Allergies & Medical Alerts Tag Masters (Select2 Multi-Select) & Patient Insurance Info',
+    released_at: '2026-12-17T13:26:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Doctors Management (Admin Default Doctor Image)',
+      'Settings — Clinical Masters & Defaults',
+      'Patient Registration & CPR Intake (Multi-Tag Select2 & Insurance Yes/No)'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Replaced hardcoded default Unsplash URL on new Doctor Profiles with an Admin/Super Admin configurable Default Doctor Profile Image (uploadable in Doctors Management and Settings -> Clinical Masters & Defaults).' },
+      { type: 'MINOR', text: 'Added Clinical Masters in Settings for Known Drug & Dental Allergies and Medical Alerts / Chronic Illness, wired to Select2-style multi-tag dropdowns in Patient Registration (with ability to select multiple tags and add new master tags on the fly).' },
+      { type: 'MINOR', text: 'Added Medical / Dental Insurance (Yes / No) toggle in Patient Registration & CPR Intake; selecting Yes opens Insurance Company, Policy/Member No., Plan Class, and Expiry Date fields, displayed on Patient Profile and Directory Cards.' }
+    ]
+  },
+  {
+    id: 'rel-1.18.0',
+    version: '1.18.0',
+    major: 1,
+    minor: 18,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Flexible Patient Payment Plans per Treatment Plan (Equal Monthly & Custom Installment Amounts)',
+    released_at: '2026-12-16T16:12:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Dental & Ortho Case Files (Treatment Plan Payment Plans)',
+      'Collections & Receipts (Installment Tracking & Auto-Fill)'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Added Flexible Patient Payment Plan creation for any Approved Treatment Plan with 2 modes: (1) Equal Monthly Division (optional First/Down Payment + remaining equally divided across N months) and (2) Custom Monthly Amounts (select N months and set custom BHD amounts per month such as BD 150, BD 200, etc.).' },
+      { type: 'MINOR', text: 'Added live installment progress tracking (Paid / Partial / Overdue / Scheduled), automatic 3-decimal BHD balance validation with 1-click Auto-Balance, and 1-click "Collect Next Installment" pre-fill across both Case Files and Collections & Receipts.' }
+    ]
+  },
+  {
+    id: 'rel-1.17.0',
+    version: '1.17.0',
+    major: 1,
+    minor: 17,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Optional Doctor Appointment Booking Tab Inside Patient Registration & CPR Intake',
+    released_at: '2026-12-16T12:51:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Patient Registration & Bahrain Smart CPR Intake',
+      'Multi-Doctor Appointment Calendar'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Added a 2-tab workflow inside the Patient Registration & CPR Intake modal: "1. Patient Profile & CPR Intake" and "2. Book Doctor Appointment (Optional)".' },
+      { type: 'MINOR', text: 'Booking an appointment is strictly optional (off by default); when enabled, staff can select a Doctor, Date, Start Time, Duration, Service, and Chief Complaint with live doctor schedule & slot-collision checking, saving both the Patient File and the Doctor Appointment in one step.' }
+    ]
+  },
+  {
+    id: 'rel-1.16.0',
+    version: '1.16.0',
+    major: 1,
+    minor: 16,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Extended Patient Registration & CPR Intake Fields (Passport, Company, Occupation, WhatsApp, Discount Card & Select2 Country)',
+    released_at: '2026-12-16T12:38:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Patient Registration & Bahrain Smart CPR Intake',
+      'Patient Directory & Patient Clinical Profile'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Added Passport Number (auto-filled from Bahrain Smart CPR scan when present), WhatsApp Number (with 1-click "Same as Mobile"), Company, Occupation / Position, and Discount Card (Yes / No toggle + optional Card Ref #) to Patient Registration & Edit.' },
+      { type: 'MINOR', text: 'Added a Select2-style searchable Country dropdown (supporting country & nationality search) that defaults to "N/A" whenever not selected or unavailable on Smart CPR.' },
+      { type: 'MINOR', text: 'Updated Patient File Profile Banner, Patient Directory Cards, and Global Patient Search to display and search all new demographic parameters.' }
+    ]
+  },
+  {
+    id: 'rel-1.15.2',
+    version: '1.15.2',
+    major: 1,
+    minor: 15,
+    patch: 2,
+    release_type: 'PATCH',
+    title: 'Role-Aware Cash Collection Date Filters (Today Default for Receptionist • Day/Week/Month/Date-Between for Admin)',
+    released_at: '2026-12-02T15:11:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Collections & Receipts Ledger',
+      'Admin & Super Admin Date-Wise / Week-Wise / Month-Wise Summary'
+    ],
+    changes: [
+      { type: 'PATCH', text: 'Defaulted Collections & Receipts to Today\'s Transactions for Receptionists (with Date Between From–To lookup) so the daily cash drawer, 5-method breakup, and Receipt Register reflect today\'s collections by default.' },
+      { type: 'PATCH', text: 'Enabled Admin and Super Admin to view All Collections with 1-click Today, This Week, This Month, All Collections, and custom Date Between filters, plus a dedicated Date-Wise / Week-Wise / Month-Wise Collection Summary table with drill-down to exact receipts.' }
+    ]
+  },
+  {
+    id: 'rel-1.15.1',
+    version: '1.15.1',
+    major: 1,
+    minor: 15,
+    patch: 1,
+    release_type: 'PATCH',
+    title: 'Official Single-Page A5 Receipt Format & Isolated Print Engine',
+    released_at: '2026-12-02T15:02:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Official A5 Payment Receipt Engine (Portrait & Landscape)',
+      'Collections & Receipts',
+      'Case Files & Patient Clinical Sidebar'
+    ],
+    changes: [
+      { type: 'BUG_FIX', text: 'Fixed receipt printing so clicking "Print A5 Receipt" prints strictly a clean 1-page Official A5 Receipt Voucher (@page size: A5) via an isolated print engine — eliminating background dashboard UI, dark modal overlays, toast popups, and multi-page spillover.' },
+      { type: 'PATCH', text: 'Added bilingual Al Rabeeh Medical Group A5 letterhead, BHD Amount-in-Words, itemized Split Payment & Insurance status table, Plan Balance summary, Cashier/Patient signature lines, A5 Portrait (148×210mm) / A5 Landscape (210×148mm) toggle, and 1-click A5 Receipt printing from Collections, Case Files, and Patient Sidebar.' }
+    ]
+  },
+  {
+    id: 'rel-1.15.0',
+    version: '1.15.0',
+    major: 1,
+    minor: 15,
+    patch: 0,
+    release_type: 'MINOR',
+    title: 'Split Payment Collection Breakup & 3-Stage Insurance Verification + Reconciliation',
+    released_at: '2026-12-02T12:20:00+05:30',
+    released_by: 'SaNDS Lab Engineering',
+    modules_impacted: [
+      'Collections, Split Receipts & Insurance Reconciliation',
+      'Dental & Ortho Case Files (Collect & Bill Sitting)',
+      'Patient Clinical Sidebar & Executive Overview KPIs'
+    ],
+    changes: [
+      { type: 'MINOR', text: 'Added 5-method Collection Breakup (Cash, Cheque, Bank Transfer, QR Pay, and Insurance Pay) with interactive filter cards and live totals across Collections & Receipts.' },
+      { type: 'MINOR', text: 'Implemented Multi-Method Split Payment collection in both Collections & Receipts and Case Files & Sittings so patients can pay a single receipt across multiple modes simultaneously (e.g. Cash + QR Pay + Insurance Pay).' },
+      { type: 'MINOR', text: 'Implemented 3-Stage Insurance Pay Verification & Reconciliation: (1) Pending Verification, (2) Verified & Confirmed by User -> moves into Confirmed Insurance Amount while keeping Customer Outstanding open and showing "Insurance Amount Not Received Till Date", and (3) Reconciled -> clears Customer Outstanding only after Insurance payout is reconciled.' }
+    ]
+  },
   {
     id: 'rel-1.14.0',
     version: '1.14.0',

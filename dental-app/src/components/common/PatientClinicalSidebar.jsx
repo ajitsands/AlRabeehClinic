@@ -2,6 +2,12 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { db } from '../../db/indexedDB';
 import { useApp, formatTime12h } from '../../context/AppContext';
 import { syncEngine } from '../../services/syncEngine';
+import OfficialA5ReceiptModal from '../billing/OfficialA5ReceiptModal';
+import {
+  computeBranchCollectionBreakup,
+  normalizeCollectionSplits,
+  getPaymentMethodMeta
+} from '../../utils/paymentReconciliationUtils';
 import {
   Calendar,
   Clock,
@@ -22,7 +28,9 @@ import {
   Sparkles,
   ArrowRight,
   Stethoscope,
-  CreditCard
+  CreditCard,
+  AlertTriangle,
+  Printer
 } from 'lucide-react';
 
 const RECENT_UPLOAD_MS = 24 * 60 * 60 * 1000; // Highlight attachments added in last 24h
@@ -34,7 +42,7 @@ export default function PatientClinicalSidebar({
   onCollectClick = null,
   onBookAppointmentClick = null
 }) {
-  const { formatDate, formatDateTime, formatCurrency, setActiveTab } = useApp();
+  const { formatDate, formatDateTime, formatCurrency, setActiveTab, activeBranch, branches, settings } = useApp();
 
   const [appointments, setAppointments] = useState([]);
   const [sittings, setSittings] = useState([]);
@@ -47,6 +55,7 @@ export default function PatientClinicalSidebar({
 
   // Quick Attachment Lightbox Preview State
   const [previewAtt, setPreviewAtt] = useState(null);
+  const [sidebarReceiptPreview, setSidebarReceiptPreview] = useState(null);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [inverted, setInverted] = useState(false);
@@ -217,13 +226,15 @@ export default function PatientClinicalSidebar({
   }, [collections]);
 
   const paymentSummary = useMemo(() => {
-    const activePlans = plans.filter((p) => p.approval_status !== 'REJECTED');
+    const activePlans = plans.filter((p) => p.approval_status !== 'REJECTED' && !p.is_disabled);
     const totalApproved = activePlans.reduce((sum, p) => sum + Number(p.approved_amount || 0), 0);
-    const totalCollected = sortedCollections.reduce((sum, c) => sum + Number(c.amount || 0), 0);
-    const planBalance = activePlans.reduce((sum, p) => sum + Number(p.balance_amount || 0), 0);
+    const breakup = computeBranchCollectionBreakup(sortedCollections);
+    const planBalance = activePlans.reduce((sum, p) => sum + Math.max(0, Number(p.balance_amount || 0)), 0);
     return {
       totalApproved,
-      totalPaid: totalCollected,
+      totalPaid: breakup.TOTAL_DIRECT_AND_RECONCILED,
+      insuranceNotReceived: breakup.TOTAL_INSURANCE_NOT_RECEIVED,
+      insuranceConfirmed: breakup.INSURANCE_CONFIRMED_UNRECONCILED,
       balanceDue: planBalance
     };
   }, [plans, sortedCollections]);
@@ -439,18 +450,34 @@ export default function PatientClinicalSidebar({
             </span>
           </div>
           <div className="p-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900">
-            <span className="text-[9px] font-bold uppercase text-emerald-600 dark:text-emerald-400 block">Paid</span>
+            <span className="text-[9px] font-bold uppercase text-emerald-600 dark:text-emerald-400 block">Settled Paid</span>
             <span className="text-[11px] font-black text-emerald-700 dark:text-emerald-300 block truncate">
               {formatCurrency(paymentSummary.totalPaid)}
             </span>
           </div>
           <div className="p-2 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/70 dark:border-rose-900">
-            <span className="text-[9px] font-bold uppercase text-rose-600 dark:text-rose-400 block">Balance</span>
+            <span className="text-[9px] font-bold uppercase text-rose-600 dark:text-rose-400 block">Outstanding</span>
             <span className="text-[11px] font-black text-rose-700 dark:text-rose-300 block truncate">
               {formatCurrency(paymentSummary.balanceDue)}
             </span>
           </div>
         </div>
+
+        {paymentSummary.insuranceNotReceived > 0 && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('collections')}
+            className="w-full p-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-left hover:bg-amber-100/70 transition cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-1 text-[10px] font-extrabold text-amber-800 dark:text-amber-300">
+              <span className="flex items-center gap-1">
+                <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                <span>Insurance Amount Not Received Till Date</span>
+              </span>
+              <span className="font-mono">{formatCurrency(paymentSummary.insuranceNotReceived)}</span>
+            </div>
+          </button>
+        )}
 
         {sortedCollections.length === 0 ? (
           <p className="text-xs text-slate-400 py-3 text-center">
@@ -458,30 +485,61 @@ export default function PatientClinicalSidebar({
           </p>
         ) : (
           <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-            {sortedCollections.map((col) => (
-              <div
-                key={col.id}
-                className="p-2.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70 space-y-1"
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="font-mono text-[10px] font-extrabold text-slate-700 dark:text-slate-300">
-                    {col.receipt_number}
-                  </span>
-                  <span className="text-xs font-black text-emerald-600 dark:text-emerald-400">
-                    {formatCurrency(col.amount)}
-                  </span>
+            {sortedCollections.map((col) => {
+              const splits = normalizeCollectionSplits(col);
+              return (
+                <div
+                  key={col.id}
+                  className="p-2.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-mono text-[10px] font-extrabold text-slate-700 dark:text-slate-300">
+                      {col.receipt_number}
+                    </span>
+                    <span className="text-xs font-black text-emerald-600 dark:text-emerald-400">
+                      {formatCurrency(col.amount)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+                    <span>{col.payment_date ? formatDate(col.payment_date) : ''}</span>
+                    <div className="flex items-center gap-1">
+                      {splits.length > 1 && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-extrabold text-[9px]">
+                          SPLIT ({splits.length})
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSidebarReceiptPreview(col)}
+                        className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-extrabold text-[9px] inline-flex items-center gap-0.5 cursor-pointer hover:bg-blue-100"
+                        title="Open Official A5 Receipt"
+                      >
+                        <Printer className="w-2.5 h-2.5" />
+                        <span>A5</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {splits.map((sp) => {
+                      const meta = getPaymentMethodMeta(sp.method);
+                      const isUnreconciledIns = sp.method === 'INSURANCE_PAY' && sp.insurance_status !== 'RECONCILED';
+                      return (
+                        <span
+                          key={sp.id}
+                          className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${meta.badgeClass}`}
+                        >
+                          {meta.short}: {formatCurrency(sp.amount)}
+                          {isUnreconciledIns ? ' (Not Recv)' : ''}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  {col.notes && (
+                    <p className="text-[10px] text-slate-400 truncate">{col.notes}</p>
+                  )}
                 </div>
-                <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
-                  <span>{col.payment_date ? formatDate(col.payment_date) : ''}</span>
-                  <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-bold uppercase text-[9px]">
-                    {String(col.payment_method || 'CASH').replace('_', ' ')}
-                  </span>
-                </div>
-                {col.notes && (
-                  <p className="text-[10px] text-slate-400 truncate">{col.notes}</p>
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -715,6 +773,21 @@ export default function PatientClinicalSidebar({
             </div>
           </div>
         </div>
+      )}
+
+      {sidebarReceiptPreview && (
+        <OfficialA5ReceiptModal
+          receipt={sidebarReceiptPreview}
+          patient={patient}
+          plan={plans.find((p) => p.id === sidebarReceiptPreview.treatment_plan_id) || null}
+          planCollections={collections.filter((c) => c.treatment_plan_id === sidebarReceiptPreview.treatment_plan_id)}
+          doctor={doctorsMap[sidebarReceiptPreview.doctor_id] || null}
+          branch={(branches || []).find((b) => b.id === sidebarReceiptPreview.branch_id) || activeBranch}
+          settings={settings}
+          formatCurrency={formatCurrency}
+          formatDate={formatDate}
+          onClose={() => setSidebarReceiptPreview(null)}
+        />
       )}
     </div>
   );

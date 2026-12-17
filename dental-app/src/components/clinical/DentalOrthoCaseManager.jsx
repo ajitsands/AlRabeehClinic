@@ -6,6 +6,17 @@ import SearchablePatientSelect from '../common/SearchablePatientSelect';
 import Dental3DOdontogramChart from './Dental3DOdontogramChart';
 import VitalsAndAttachmentsManager from '../vitals/VitalsAndAttachmentsManager';
 import PatientClinicalSidebar from '../common/PatientClinicalSidebar';
+import SplitPaymentLinesEditor from '../billing/SplitPaymentLinesEditor';
+import OfficialA5ReceiptModal from '../billing/OfficialA5ReceiptModal';
+import TreatmentPaymentPlanModal from '../billing/TreatmentPaymentPlanModal';
+import { computePaymentPlanProgress } from '../../utils/paymentPlanUtils';
+import {
+  createDefaultSplitLine,
+  computePlanFinancialSummary,
+  recalculateAndPersistPlanFinancials,
+  buildValidatedPaymentSplits,
+  formatReceiptMethodLabel
+} from '../../utils/paymentReconciliationUtils';
 import {
   getTreatmentPlanCatalog,
   addDaysToIsoDate,
@@ -248,6 +259,8 @@ export default function DentalOrthoCaseManager({
   const {
     currentUser,
     activeBranchId,
+    activeBranch,
+    branches,
     isSuperAdmin,
     settings,
     formatCurrency,
@@ -347,13 +360,13 @@ export default function DentalOrthoCaseManager({
   const [newSitInstallment, setNewSitInstallment] = useState(0);
   const [newSitNotes, setNewSitNotes] = useState('');
 
-  // Quick Collect Payment Modal inside Case View
+  // Quick Collect Split Payment & Insurance Modal inside Case View
   const [collectTargetPlan, setCollectTargetPlan] = useState(null);
   const [collectSittingId, setCollectSittingId] = useState('ALL_COMPLETED');
-  const [collectAmount, setCollectAmount] = useState('');
-  const [collectMethod, setCollectMethod] = useState('BENEFIT_PAY');
-  const [collectRef, setCollectRef] = useState('');
+  const [collectSplits, setCollectSplits] = useState(() => [createDefaultSplitLine('', 'CASH')]);
   const [collectNotes, setCollectNotes] = useState('');
+  const [caseReceiptPreview, setCaseReceiptPreview] = useState(null);
+  const [paymentPlanTarget, setPaymentPlanTarget] = useState(null);
 
   const loadAllClinicalData = async () => {
     let [cfs, tps, sits, cols, apps, pts, docs, srvs, vits, atts] = await Promise.all([
@@ -1718,15 +1731,53 @@ export default function DentalOrthoCaseManager({
     );
   };
 
-  // Quick Record Payment Collection from Case File & Immediately Lock Billed Sitting(s)
+  // Save or Reset Flexible Patient Payment Plan on a Treatment Plan
+  const handleSaveCasePaymentPlan = async (plan, paymentPlanPayload) => {
+    if (!plan) return;
+    const nowIso = new Date().toISOString();
+    const updatedPlan = {
+      ...plan,
+      payment_plan: paymentPlanPayload,
+      updated_at: nowIso
+    };
+    await db.treatment_plans.put(updatedPlan);
+    await syncEngine.queueChange('treatment_plans', plan.id, 'UPDATE', updatedPlan);
+
+    await appendCaseTransactionLog(plan.case_file_id, {
+      action_type: 'PAYMENT_PLAN_UPDATED',
+      summary: paymentPlanPayload
+        ? `Configured ${paymentPlanPayload.mode === 'EQUAL_MONTHLY' ? 'Equal Monthly' : 'Custom Monthly'} Payment Plan for ${plan.plan_number} (${paymentPlanPayload.installments.length} installments totaling ${formatCurrency(paymentPlanPayload.total_amount)})`
+        : `Reset Payment Plan for ${plan.plan_number} back to Standard Per-Sitting billing`
+    });
+
+    setPaymentPlanTarget(null);
+    await loadAllClinicalData();
+    showToast(
+      paymentPlanPayload
+        ? `Payment Plan saved for ${plan.plan_number} (${paymentPlanPayload.installments.length} scheduled payments)!`
+        : `Payment Plan reset to standard per-sitting billing for ${plan.plan_number}.`,
+      'success'
+    );
+  };
+
+  // Quick Record Split Payment Collection from Case File & Immediately Lock Billed Sitting(s)
   const handleQuickCollectPayment = async (e) => {
     e.preventDefault();
     if (!collectTargetPlan) return;
-    const amt = Number(collectAmount);
-    if (!amt || amt <= 0) {
-      showToast('Enter a valid BHD amount greater than 0.000', 'error');
+
+    const validation = buildValidatedPaymentSplits(collectSplits, currentUser);
+    if (!validation.ok) {
+      showToast(validation.error, 'error', 5500);
       return;
     }
+
+    const {
+      persistedSplits,
+      directTotal,
+      insuranceTotal,
+      grandTotal,
+      primaryMethodLabel
+    } = validation;
 
     const receiptNo = await generateDocumentCode('RCP', 'collections', 'receipt_number', collectTargetPlan.branch_id);
     const colId = `col-${Date.now()}`;
@@ -1746,7 +1797,7 @@ export default function DentalOrthoCaseManager({
         const check = validateSittingCompletionOrder(targetSitObj, planSits);
         if (!check.canComplete) {
           showToast(
-            `${check.reason} Choose "Plan Advance / Installment (No Sitting Lock)" if collecting an advance payment.`,
+            `${check.reason} Choose "Plan Advance / Installment Only (Do Not Complete Pending Sitting)" if collecting an advance payment.`,
             'error',
             6500
           );
@@ -1754,6 +1805,12 @@ export default function DentalOrthoCaseManager({
         }
       }
     }
+
+    const primaryRef =
+      persistedSplits
+        .map((sp) => sp.reference_no || sp.preauth_code)
+        .filter(Boolean)
+        .join(' / ') || null;
 
     const colRecord = {
       id: colId,
@@ -1766,9 +1823,12 @@ export default function DentalOrthoCaseManager({
       branch_id: collectTargetPlan.branch_id,
       specialty: collectTargetPlan.specialty,
       payment_date: today,
-      payment_method: collectMethod,
-      amount: Number(amt.toFixed(3)),
-      reference_no: collectRef.trim() || null,
+      payment_method: primaryMethodLabel,
+      payment_splits: persistedSplits,
+      amount: grandTotal,
+      direct_amount: directTotal,
+      insurance_amount: insuranceTotal,
+      reference_no: primaryRef,
       collected_by_id: currentUser?.id || null,
       collected_by_name: currentUser?.full_name || 'Clinic Staff',
       admin_approval: 'APPROVED',
@@ -1780,14 +1840,14 @@ export default function DentalOrthoCaseManager({
     await db.collections.put(colRecord);
     await syncEngine.queueChange('collections', colId, 'INSERT', colRecord);
 
-    const newPaid = Number((Number(collectTargetPlan.paid_amount || 0) + amt).toFixed(3));
-    const newBal = Math.max(0, Number((Number(collectTargetPlan.approved_amount || 0) - newPaid).toFixed(3)));
-
-    await db.treatment_plans.update(collectTargetPlan.id, {
-      paid_amount: newPaid,
-      balance_amount: newBal,
-      updated_at: nowIso
+    // Recalculate realized paid vs Insurance Not Received Till Date & Customer Outstanding!
+    const recalc = await recalculateAndPersistPlanFinancials({
+      planId: collectTargetPlan.id,
+      db,
+      syncEngine
     });
+    const newPaid = recalc?.summary?.realizedPaidAmount ?? Number(collectTargetPlan.paid_amount || 0);
+    const newBal = recalc?.summary?.customerOutstanding ?? Number(collectTargetPlan.balance_amount || 0);
 
     // Mark target sitting (or all completed sittings of this plan) as Billed & Locked!
     const lockedLabels = [];
@@ -1819,9 +1879,12 @@ export default function DentalOrthoCaseManager({
       completed_sittings: refreshedPlanSits.filter((s) => s.status === 'COMPLETED').length
     });
 
+    const methodSummaryLabel = formatReceiptMethodLabel(colRecord);
     await appendCaseTransactionLog(collectTargetPlan.case_file_id, {
       action_type: 'BILLED_AND_LOCKED',
-      summary: `Collected ${formatCurrency(amt)} (${collectMethod}) — Receipt ${receiptNo} for Plan ${collectTargetPlan.plan_number}${lockedLabels.length > 0 ? `. Locked ${lockedLabels.join(', ')}.` : ''}`,
+      summary: `Recorded Receipt ${receiptNo} (${formatCurrency(grandTotal)} via ${methodSummaryLabel}${
+        insuranceTotal > 0 ? ` — Insurance ${formatCurrency(insuranceTotal)} pending reconciliation` : ''
+      }) for Plan ${collectTargetPlan.plan_number}${lockedLabels.length > 0 ? `. Locked ${lockedLabels.join(', ')}.` : ''}`,
       changes: [
         { field: 'paid_amount', before: collectTargetPlan.paid_amount, after: newPaid },
         { field: 'balance_amount', before: collectTargetPlan.balance_amount, after: newBal }
@@ -1830,11 +1893,22 @@ export default function DentalOrthoCaseManager({
 
     setCollectTargetPlan(null);
     setCollectSittingId('ALL_COMPLETED');
-    setCollectAmount('');
-    setCollectRef('');
+    setCollectSplits([createDefaultSplitLine('', 'CASH')]);
     setCollectNotes('');
     await loadAllClinicalData();
-    showToast(`Receipt ${receiptNo} (${formatCurrency(amt)}) recorded & completed sitting(s) locked!`, 'success');
+    setCaseReceiptPreview(colRecord);
+
+    if (insuranceTotal > 0) {
+      showToast(
+        `Receipt ${receiptNo} issued! Direct: ${formatCurrency(directTotal)} settled. Insurance: ${formatCurrency(
+          insuranceTotal
+        )} stays in Customer Outstanding ("Insurance Amount Not Received Till Date") until reconciled.`,
+        'info',
+        6500
+      );
+    } else {
+      showToast(`Receipt ${receiptNo} (${formatCurrency(grandTotal)} • ${methodSummaryLabel}) recorded & completed sitting(s) locked!`, 'success');
+    }
   };
 
   const editingSittingPlan = editingSitting
@@ -2584,6 +2658,9 @@ export default function DentalOrthoCaseManager({
                       const planSittings = orderPlanSittingsChronologically(
                         sittings.filter((s) => s.treatment_plan_id === plan.id)
                       );
+                      const planCollections = collections.filter((c) => c.treatment_plan_id === plan.id);
+                      const planFin = computePlanFinancialSummary(plan, planCollections);
+                      const paymentPlanProgress = computePaymentPlanProgress(plan, planFin.realizedPaidAmount);
                       const firstUnfinishedSitting = planSittings.find((s) => s.status !== 'COMPLETED') || null;
                       const isPlanDisabled = Boolean(plan.is_disabled || plan.clinical_status === 'DISABLED');
                       const unscheduledSittingCount = planSittings.filter(
@@ -2679,14 +2756,41 @@ export default function DentalOrthoCaseManager({
                                   <>
                                     <button
                                       onClick={() => {
+                                        const nextInstAmt = paymentPlanProgress?.nextDueInstallment?.due_portion;
+                                        const suggestAmt =
+                                          nextInstAmt && nextInstAmt > 0 && nextInstAmt <= planFin.customerOutstanding
+                                            ? nextInstAmt.toFixed(3)
+                                            : planFin.unallocatedDirectCopay > 0
+                                            ? planFin.unallocatedDirectCopay.toFixed(3)
+                                            : planFin.customerOutstanding > 0
+                                            ? planFin.customerOutstanding.toFixed(3)
+                                            : '';
                                         setCollectTargetPlan(plan);
                                         setCollectSittingId('ALL_COMPLETED');
-                                        setCollectAmount(plan.balance_amount > 0 ? String(plan.balance_amount) : '');
+                                        setCollectSplits([createDefaultSplitLine(suggestAmt, 'CASH')]);
+                                        setCollectNotes(
+                                          paymentPlanProgress?.nextDueInstallment
+                                            ? `${paymentPlanProgress.nextDueInstallment.label} for ${plan.plan_number}`
+                                            : ''
+                                        );
                                       }}
                                       className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
                                     >
                                       <Wallet className="w-3.5 h-3.5" />
                                       <span>Collect & Bill Sitting</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setPaymentPlanTarget(plan)}
+                                      className={`px-3 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer border transition ${
+                                        paymentPlanProgress
+                                          ? 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-600 shadow-2xs'
+                                          : 'bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                                      }`}
+                                      title="Create or edit flexible Monthly / Custom Payment Plan for this treatment plan"
+                                    >
+                                      <Calendar className="w-3.5 h-3.5" />
+                                      <span>{paymentPlanProgress ? 'Edit Payment Plan' : 'Payment Plan'}</span>
                                     </button>
                                     <button
                                       onClick={() => handleAddExtraSitting(plan)}
@@ -2713,20 +2817,32 @@ export default function DentalOrthoCaseManager({
                               <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
                                 <span className="text-[10px] font-bold uppercase text-slate-400 block">Approved Net Fee</span>
                                 <span className="font-mono text-sm font-black text-slate-900 dark:text-white">
-                                  {formatCurrency(plan.approved_amount)}
+                                  {formatCurrency(planFin.approvedAmount)}
                                 </span>
                               </div>
                               <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                                <span className="text-[10px] font-bold uppercase text-slate-400 block">Collected Amount</span>
+                                <span className="text-[10px] font-bold uppercase text-slate-400 block">Settled & Reconciled Paid</span>
                                 <span className="font-mono text-sm font-black text-emerald-600 dark:text-emerald-400">
-                                  {formatCurrency(plan.paid_amount)}
+                                  {formatCurrency(planFin.realizedPaidAmount)}
                                 </span>
+                                {planFin.insuranceReconciled > 0 && (
+                                  <span className="text-[10px] font-semibold text-purple-600 dark:text-purple-400 block">
+                                    Incl. Ins Rec: {formatCurrency(planFin.insuranceReconciled)}
+                                  </span>
+                                )}
                               </div>
                               <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                                <span className="text-[10px] font-bold uppercase text-slate-400 block">Remaining Balance</span>
-                                <span className="font-mono text-sm font-black text-rose-600 dark:text-rose-400">
-                                  {formatCurrency(plan.balance_amount)}
+                                <span className="text-[10px] font-bold uppercase text-slate-400 block">Customer Outstanding</span>
+                                <span className={`font-mono text-sm font-black ${
+                                  planFin.customerOutstanding > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
+                                }`}>
+                                  {formatCurrency(planFin.customerOutstanding)}
                                 </span>
+                                {planFin.insuranceNotReceivedTillDate > 0 && (
+                                  <span className="text-[10px] font-extrabold text-amber-700 dark:text-amber-300 block">
+                                    ⚠ Insurance Not Received Till Date
+                                  </span>
+                                )}
                               </div>
                               <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
                                 <span className="text-[10px] font-bold uppercase text-slate-400 block">Sitting Progress</span>
@@ -2735,6 +2851,110 @@ export default function DentalOrthoCaseManager({
                                 </span>
                               </div>
                             </div>
+
+                            {/* Flexible Patient Payment Plan Schedule Strip */}
+                            {paymentPlanProgress && (
+                              <div className="mt-3 p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 space-y-2.5">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                                    <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-black uppercase">
+                                      {paymentPlanProgress.mode === 'EQUAL_MONTHLY' ? 'Equal Monthly Plan' : 'Custom Payment Plan'}
+                                    </span>
+                                    <span className="font-extrabold text-indigo-900 dark:text-indigo-200">
+                                      {paymentPlanProgress.paidCount} / {paymentPlanProgress.totalCount} Installments Paid
+                                    </span>
+                                    {paymentPlanProgress.nextDueInstallment && (
+                                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                                        • Next Due: <strong>{paymentPlanProgress.nextDueInstallment.label}</strong> ({formatCurrency(paymentPlanProgress.nextDueInstallment.due_portion)} on {formatDate(paymentPlanProgress.nextDueInstallment.due_date)})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    {paymentPlanProgress.nextDueInstallment && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setCollectTargetPlan(plan);
+                                          setCollectSittingId('PLAN_ADVANCE');
+                                          setCollectSplits([
+                                            createDefaultSplitLine(
+                                              paymentPlanProgress.nextDueInstallment.due_portion.toFixed(3),
+                                              'CASH'
+                                            )
+                                          ]);
+                                          setCollectNotes(
+                                            `${paymentPlanProgress.nextDueInstallment.label} for ${plan.plan_number}`
+                                          );
+                                        }}
+                                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold cursor-pointer"
+                                      >
+                                        Collect Next ({formatCurrency(paymentPlanProgress.nextDueInstallment.due_portion)})
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setPaymentPlanTarget(plan)}
+                                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-[11px] font-extrabold cursor-pointer"
+                                    >
+                                      Adjust Plan
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap gap-1.5">
+                                  {paymentPlanProgress.installments.map((inst) => (
+                                    <span
+                                      key={inst.id}
+                                      className={`px-2 py-1 rounded-lg text-[10px] font-bold border ${
+                                        inst.status === 'PAID'
+                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                                          : inst.status === 'OVERDUE'
+                                          ? 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
+                                          : inst.status === 'PARTIAL'
+                                          ? 'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800'
+                                          : 'bg-white text-slate-700 border-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700'
+                                      }`}
+                                    >
+                                      {inst.status === 'PAID' ? '✔ ' : inst.status === 'OVERDUE' ? '⚠ ' : ''}
+                                      {inst.type === 'DOWN_PAYMENT' ? 'Down' : `M${inst.index}`}: {formatCurrency(inst.amount)} ({formatDate(inst.due_date)})
+                                      {inst.status === 'PARTIAL' ? ` • Bal ${formatCurrency(inst.due_portion)}` : ''}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Insurance Amount Not Received Till Date Banner */}
+                            {planFin.insuranceNotReceivedTillDate > 0 && (
+                              <div className="mt-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-start sm:items-center gap-2 text-xs text-amber-900 dark:text-amber-200">
+                                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5 sm:mt-0" />
+                                  <div>
+                                    <span className="font-extrabold">
+                                      Insurance Amount Not Received Till Date: {formatCurrency(planFin.insuranceNotReceivedTillDate)}
+                                    </span>
+                                    <span className="text-[11px] block sm:inline sm:ml-2 text-amber-800 dark:text-amber-300">
+                                      ({planFin.insuranceConfirmedUnreconciled > 0
+                                        ? `Confirmed Insurance Amount: ${formatCurrency(planFin.insuranceConfirmedUnreconciled)}`
+                                        : ''
+                                      }
+                                      {planFin.insuranceConfirmedUnreconciled > 0 && planFin.insurancePendingVerification > 0 ? ' • ' : ''}
+                                      {planFin.insurancePendingVerification > 0
+                                        ? `Pending Verification: ${formatCurrency(planFin.insurancePendingVerification)}`
+                                        : ''
+                                      }) — Customer Outstanding clears only after Insurance reconciliation.
+                                    </span>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab('collections')}
+                                  className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-extrabold cursor-pointer shrink-0"
+                                >
+                                  Verify / Reconcile Insurance →
+                                </button>
+                              </div>
+                            )}
                           </div>
 
                           {/* Multi-Sitting Step-by-Step Timeline with Lock / Delete / Admin Unlock Controls */}
@@ -4041,119 +4261,164 @@ export default function DentalOrthoCaseManager({
         </div>
       )}
 
-      {/* MODAL 4: QUICK COLLECT INSTALLMENT & BILLING LOCK FOR APPROVED PLAN */}
-      {collectTargetPlan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div>
-                <h3 className="font-extrabold text-base text-slate-900 dark:text-white">
-                  Complete Billing & Lock Procedure Sitting
-                </h3>
-                <p className="text-xs text-slate-500">
-                  {collectTargetPlan.plan_number} • Balance Due: {formatCurrency(collectTargetPlan.balance_amount)}
-                </p>
-              </div>
-              <button onClick={() => setCollectTargetPlan(null)} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      {/* MODAL 4: SPLIT PAYMENT COLLECTION, INSURANCE VERIFICATION & SITTING BILLING LOCK */}
+      {collectTargetPlan && (() => {
+        const modalPlanCols = collections.filter((c) => c.treatment_plan_id === collectTargetPlan.id);
+        const modalFin = computePlanFinancialSummary(collectTargetPlan, modalPlanCols);
+        const targetGap =
+          modalFin.unallocatedDirectCopay > 0
+            ? modalFin.unallocatedDirectCopay
+            : modalFin.customerOutstanding;
 
-            <form onSubmit={handleQuickCollectPayment} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
-                  Sitting / Procedure Being Billed (Locks Upon Billing)
-                </label>
-                <select
-                  value={collectSittingId}
-                  onChange={(e) => setCollectSittingId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
-                >
-                  <option value="ALL_COMPLETED">All Completed Sittings on Plan</option>
-                  <option value="PLAN_ADVANCE">Plan Advance / Installment Only (Do Not Complete Pending Sitting)</option>
-                  {(() => {
-                    const cPlanSits = orderPlanSittingsChronologically(
-                      sittings.filter((s) => s.treatment_plan_id === collectTargetPlan.id)
-                    );
-                    return cPlanSits.map((s) => {
-                      const check = validateSittingCompletionOrder(s, cPlanSits);
-                      const blocked = s.status !== 'COMPLETED' && !check.canComplete;
-                      return (
-                        <option key={s.id} value={s.id} disabled={blocked}>
-                          Sitting #{s.sitting_number}: {s.stage_title} ({s.status}
-                          {s.is_billed ? ' • Billed' : ''}
-                          {blocked ? ` • Blocked: Finish #${check.primaryBlocker?.sitting_number} First` : ''})
-                        </option>
-                      );
-                    });
-                  })()}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4 overflow-y-auto">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-3xl w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 my-auto max-h-[92vh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Amount (BHD) *</label>
-                  <input
-                    type="number"
-                    step="0.001"
-                    required
-                    value={collectAmount}
-                    onChange={(e) => setCollectAmount(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-sm font-mono font-black text-emerald-700 dark:text-emerald-300"
-                  />
+                  <h3 className="font-extrabold text-base sm:text-lg text-slate-900 dark:text-white">
+                    Collect Treatment Plan (Split Payment / Insurance) & Lock Sitting
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {collectTargetPlan.plan_number} • {collectTargetPlan.title}
+                  </p>
                 </div>
+                <button onClick={() => setCollectTargetPlan(null)} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Financial Standing Summary Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Approved Plan</span>
+                  <span className="font-mono text-sm font-black text-slate-900 dark:text-white">
+                    {formatCurrency(modalFin.approvedAmount)}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900">
+                  <span className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400 block">Settled Paid</span>
+                  <span className="font-mono text-sm font-black text-emerald-700 dark:text-emerald-300">
+                    {formatCurrency(modalFin.realizedPaidAmount)}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900">
+                  <span className="text-[10px] font-bold uppercase text-purple-700 dark:text-purple-400 block">Ins. Not Received</span>
+                  <span className="font-mono text-sm font-black text-purple-700 dark:text-purple-300">
+                    {formatCurrency(modalFin.insuranceNotReceivedTillDate)}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900">
+                  <span className="text-[10px] font-bold uppercase text-rose-700 dark:text-rose-400 block">Customer Outstanding</span>
+                  <span className="font-mono text-sm font-black text-rose-700 dark:text-rose-300">
+                    {formatCurrency(modalFin.customerOutstanding)}
+                  </span>
+                </div>
+              </div>
+
+              <form onSubmit={handleQuickCollectPayment} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Payment Mode *</label>
+                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
+                    Sitting / Procedure Being Billed (Locks Upon Billing)
+                  </label>
                   <select
-                    value={collectMethod}
-                    onChange={(e) => setCollectMethod(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
+                    value={collectSittingId}
+                    onChange={(e) => setCollectSittingId(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold"
                   >
-                    <option value="BENEFIT_PAY">BenefitPay</option>
-                    <option value="CASH">Cash (BHD)</option>
-                    <option value="CREDIMAX">Credimax POS</option>
-                    <option value="EAZYPAY">EazyPay POS</option>
-                    <option value="CHEQUE">Cheque</option>
-                    <option value="INSURANCE">Insurance Split</option>
+                    <option value="ALL_COMPLETED">All Completed Sittings on Plan</option>
+                    <option value="PLAN_ADVANCE">Plan Advance / Installment Only (Do Not Complete Pending Sitting)</option>
+                    {(() => {
+                      const cPlanSits = orderPlanSittingsChronologically(
+                        sittings.filter((s) => s.treatment_plan_id === collectTargetPlan.id)
+                      );
+                      return cPlanSits.map((s) => {
+                        const check = validateSittingCompletionOrder(s, cPlanSits);
+                        const blocked = s.status !== 'COMPLETED' && !check.canComplete;
+                        return (
+                          <option key={s.id} value={s.id} disabled={blocked}>
+                            Sitting #{s.sitting_number}: {s.stage_title} ({s.status}
+                            {s.is_billed ? ' • Billed' : ''}
+                            {blocked ? ` • Blocked: Finish #${check.primaryBlocker?.sitting_number} First` : ''})
+                          </option>
+                        );
+                      });
+                    })()}
                   </select>
                 </div>
-              </div>
 
-              <div>
-                <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Transaction / Auth Ref #</label>
-                <input
-                  type="text"
-                  value={collectRef}
-                  onChange={(e) => setCollectRef(e.target.value)}
-                  placeholder="e.g. BenefitPay / POS slip number"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                {/* Multi-Method Split Payment & Insurance Builder */}
+                <SplitPaymentLinesEditor
+                  splits={collectSplits}
+                  setSplits={setCollectSplits}
+                  targetBalance={targetGap}
+                  formatCurrency={formatCurrency}
                 />
-              </div>
 
-              <div>
-                <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Collection Remarks</label>
-                <input
-                  type="text"
-                  value={collectNotes}
-                  onChange={(e) => setCollectNotes(e.target.value)}
-                  placeholder="e.g. Sitting installment payment"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
-                />
-              </div>
+                <div>
+                  <label className="block text-xs font-bold uppercase text-slate-500 mb-1">Collection Remarks / Notes</label>
+                  <input
+                    type="text"
+                    value={collectNotes}
+                    onChange={(e) => setCollectNotes(e.target.value)}
+                    placeholder="e.g. Sitting installment — Cash + QR Pay / Insurance copay"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
+                  />
+                </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setCollectTargetPlan(null)} className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer">
-                  Cancel
-                </button>
-                <button type="submit" className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>Issue Receipt & Lock Sitting</span>
-                </button>
-              </div>
-            </form>
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setCollectTargetPlan(null)}
+                    className="px-4 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer flex items-center gap-1.5 shadow-sm"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Save Split Receipt & Lock Sitting</span>
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
+        );
+      })()}
+
+      {/* MODAL 5: OFFICIAL A5 RECEIPT PREVIEW & PRINT AFTER CASE COLLECTION */}
+      {caseReceiptPreview && (
+        <OfficialA5ReceiptModal
+          receipt={caseReceiptPreview}
+          patient={patientsMap[caseReceiptPreview.patient_id]}
+          plan={treatmentPlans.find((p) => p.id === caseReceiptPreview.treatment_plan_id) || null}
+          planCollections={collections.filter((c) => c.treatment_plan_id === caseReceiptPreview.treatment_plan_id)}
+          doctor={doctorsMap[caseReceiptPreview.doctor_id] || null}
+          branch={(branches || []).find((b) => b.id === caseReceiptPreview.branch_id) || activeBranch}
+          settings={settings}
+          formatCurrency={formatCurrency}
+          formatDate={formatDate}
+          onClose={() => setCaseReceiptPreview(null)}
+        />
       )}
+      {/* MODAL 6: FLEXIBLE PATIENT PAYMENT PLAN MODAL */}
+      {paymentPlanTarget && (() => {
+        const ppCols = collections.filter((c) => c.treatment_plan_id === paymentPlanTarget.id);
+        const ppFin = computePlanFinancialSummary(paymentPlanTarget, ppCols);
+        return (
+          <TreatmentPaymentPlanModal
+            plan={paymentPlanTarget}
+            patient={patientsMap[paymentPlanTarget.patient_id]}
+            realizedPaidAmount={ppFin.realizedPaidAmount}
+            formatCurrency={formatCurrency}
+            formatDate={formatDate}
+            onSave={(payload) => handleSaveCasePaymentPlan(paymentPlanTarget, payload)}
+            onRemove={() => handleSaveCasePaymentPlan(paymentPlanTarget, null)}
+            onClose={() => setPaymentPlanTarget(null)}
+          />
+        );
+      })()}
     </div>
   );
 }

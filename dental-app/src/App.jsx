@@ -175,7 +175,9 @@ function DentalClinicApp() {
         )}
 
         {activeTab === 'collections' && (
-          <CollectionsAndLedgerView />
+          <CollectionsAndLedgerView
+            onOpenPatientFile={(patientId) => handleSelectPatientProfile(patientId, 'collections')}
+          />
         )}
 
         {activeTab === 'doctors' && <DoctorManagement />}

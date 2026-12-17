@@ -148,3 +148,34 @@
 .animate-pulse-slow {
   animation: pulseSlow 3s infinite ease-in-out;
 }
+
+/* Official A5 Receipt Print Fallback (if user presses Ctrl+P while Receipt Modal is open) */
+@media print {
+  @page {
+    size: A5;
+    margin: 6mm 7mm;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  body:has(#a5-official-receipt-sheet) * {
+    visibility: hidden !important;
+  }
+
+  body:has(#a5-official-receipt-sheet) #a5-official-receipt-sheet,
+  body:has(#a5-official-receipt-sheet) #a5-official-receipt-sheet * {
+    visibility: visible !important;
+  }
+
+  body:has(#a5-official-receipt-sheet) #a5-official-receipt-sheet {
+    position: fixed !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+  }
+}
